@@ -1258,7 +1258,7 @@ private fun matchesPeriod(time: Long, period: String): Boolean = when (period) {
     else -> true
 }
 
-private fun transactionsToCsv(items: List<WalletTransaction>): String {
+internal fun transactionsToCsv(items: List<WalletTransaction>): String {
     fun cell(value: String) = "\"" + value.replace("\"", "\"\"") + "\""
     return buildString {
         appendLine("id,title,amount_inr,category,type,payment_method,date_millis,note")
@@ -1269,7 +1269,7 @@ private fun transactionsToCsv(items: List<WalletTransaction>): String {
     }
 }
 
-private fun createBackup(items: List<WalletTransaction>, budgets: List<CategoryBudget>): String {
+internal fun createBackup(items: List<WalletTransaction>, budgets: List<CategoryBudget>): String {
     val root = JSONObject().put("format", "wallet-backup").put("version", 2)
     val txArray = JSONArray()
     items.forEach { item ->
@@ -1292,7 +1292,7 @@ private fun createBackup(items: List<WalletTransaction>, budgets: List<CategoryB
     return root.toString(2)
 }
 
-private fun parseBackup(json: String): Pair<List<WalletTransaction>, List<CategoryBudget>> {
+internal fun parseBackup(json: String): Pair<List<WalletTransaction>, List<CategoryBudget>> {
     val root = JSONObject(json)
     require(root.optString("format") == "wallet-backup") { "Not a Wallet backup" }
     val version = root.optInt("version")
