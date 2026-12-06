@@ -87,6 +87,7 @@ fun WalletApp(vm: WalletViewModel = viewModel()) {
     var typeFilter by remember { mutableStateOf("All") }
     var periodFilter by remember { mutableStateOf("This month") }
     var categoryFilter by remember { mutableStateOf("All") }
+    var activityDate by remember { mutableStateOf<Long?>(null) }
     var pendingBackup by remember { mutableStateOf("") }
 
     val backupLauncher = rememberLauncherForActivityResult(ActivityResultContracts.CreateDocument("application/json")) { uri: Uri? ->
@@ -201,6 +202,15 @@ fun WalletApp(vm: WalletViewModel = viewModel()) {
                                 FilterChip(selected = periodFilter == item, onClick = { periodFilter = item }, label = { Text(item) })
                             }
                         }
+                        Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                            OutlinedButton(onClick = {
+                                val cal = Calendar.getInstance()
+                                DatePickerDialog(context, { _, year, month, day ->
+                                    activityDate = Calendar.getInstance().apply { set(year, month, day, 0, 0, 0); set(Calendar.MILLISECOND, 0) }.timeInMillis
+                                }, cal.get(Calendar.YEAR), cal.get(Calendar.MONTH), cal.get(Calendar.DAY_OF_MONTH)).show()
+                            }) { Icon(Icons.Rounded.CalendarMonth, null); Spacer(Modifier.width(6.dp)); Text(activityDate?.let { SimpleDateFormat("dd MMM yyyy", Locale.getDefault()).format(Date(it)) } ?: "Choose date") }
+                            if (activityDate != null) TextButton(onClick = { activityDate = null }) { Text("Clear") }
+                        }
                         Row(Modifier.horizontalScroll(rememberScrollState()), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                             (listOf("All") + transactions.map { it.category }.distinct().sorted()).forEach { item ->
                                 FilterChip(selected = categoryFilter == item, onClick = { categoryFilter = item }, label = { Text(item) })
@@ -208,7 +218,7 @@ fun WalletApp(vm: WalletViewModel = viewModel()) {
                         }
                         val filtered = transactions.filter { item ->
                             (typeFilter == "All" || item.type == typeFilter) &&
-                                matchesPeriod(item.dateMillis, periodFilter) &&
+                                (activityDate?.let { sameCalendarDay(item.dateMillis, it) } ?: matchesPeriod(item.dateMillis, periodFilter)) &&
                                 (categoryFilter == "All" || item.category == categoryFilter)
                         }
                         Text("${filtered.size} transactions", color = MaterialTheme.colorScheme.onSurfaceVariant, modifier = Modifier.padding(vertical = 8.dp))
@@ -500,6 +510,12 @@ private fun ProfileScreen(count: Int, income: Long, expenses: Long) {
         }
         Text("No sign-in or cloud account is configured. Your records remain in the app's local database.", color = MaterialTheme.colorScheme.onSurfaceVariant)
     }
+}
+
+private fun sameCalendarDay(first: Long, second: Long): Boolean {
+    val a = Calendar.getInstance().apply { timeInMillis = first }
+    val b = Calendar.getInstance().apply { timeInMillis = second }
+    return a.get(Calendar.YEAR) == b.get(Calendar.YEAR) && a.get(Calendar.DAY_OF_YEAR) == b.get(Calendar.DAY_OF_YEAR)
 }
 
 private fun matchesPeriod(time: Long, period: String): Boolean = when (period) {
