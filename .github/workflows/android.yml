@@ -34,6 +34,26 @@ jobs:
         run: sdkmanager "platforms;android-35" "build-tools;35.0.0"
       - name: Run unit tests
         run: gradle testDebugUnitTest --no-daemon --console=plain
+      - name: Publish unit test summary
+        if: always()
+        run: |
+          python3 - <<'PY'
+          import glob, xml.etree.ElementTree as ET
+          files = glob.glob('app/build/test-results/testDebugUnitTest/*.xml')
+          if not files:
+              raise SystemExit('No JUnit XML test reports were generated')
+          totals = {'tests': 0, 'failures': 0, 'errors': 0, 'skipped': 0}
+          for path in files:
+              root = ET.parse(path).getroot()
+              for key in totals:
+                  totals[key] += int(root.attrib.get(key, 0))
+          line = f"Unit tests: {totals['tests']} total, {totals['failures']} failures, {totals['errors']} errors, {totals['skipped']} skipped"
+          print(line)
+          with open(__import__('os').environ['GITHUB_STEP_SUMMARY'], 'a') as summary:
+              summary.write('## Unit test results\\n\\n' + line + '\\n')
+          if totals['failures'] or totals['errors']:
+              raise SystemExit(1)
+          PY
       - name: Build debug APK
         run: gradle assembleDebug --no-daemon --console=plain
       - name: Verify debug APK
@@ -44,7 +64,7 @@ jobs:
       - name: Upload debug APK
         uses: actions/upload-artifact@v4
         with:
-          name: Wallet-debug-apk
+          name: Wallet-Android-APK
           path: app/build/outputs/apk/debug/app-debug.apk
           if-no-files-found: error
           retention-days: 14
