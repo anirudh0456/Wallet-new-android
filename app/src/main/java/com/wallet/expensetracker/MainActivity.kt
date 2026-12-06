@@ -1046,7 +1046,7 @@ private fun SettingsScreen(
             Text("Your transactions and budgets stay in the local Room database on this device. Wallet does not connect to banks, move money, scan SMS, or use an online account.", style = MaterialTheme.typography.bodyMedium, color = MaterialTheme.colorScheme.onSurfaceVariant)
         }
         SettingsGroup("About Wallet", Icons.Rounded.Info) {
-            SettingLine("Version", "1.0.0")
+            SettingLine("Version", "1.1.0")
             SettingLine("Currency", "Indian Rupee · INR")
             SettingLine("Payment methods", "UPI and Cash")
             SettingLine("Storage", "On-device database")
