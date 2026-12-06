@@ -83,19 +83,10 @@ jobs:
           emulator-boot-timeout: 600
           disable-animations: true
           script: |
+            # android-emulator-runner has already waited for sys.boot_completed=1.
+            # Its script parser executes commands line-by-line, so keep these standalone.
             adb wait-for-device
-            for attempt in $(seq 1 180); do
-              booted="$(adb shell getprop sys.boot_completed 2>/dev/null | tr -d '\r')"
-              [ "$booted" = "1" ] && break
-              sleep 2
-            done
-            if [ "$booted" != "1" ]; then
-              echo "Android emulator did not report sys.boot_completed=1"
-              adb devices -l || true
-              adb shell getprop || true
-              adb logcat -d -t 500 || true
-              exit 1
-            fi
+            adb shell getprop sys.boot_completed | grep -q '^1$'
             adb shell settings put global window_animation_scale 0
             adb shell settings put global transition_animation_scale 0
             adb shell settings put global animator_duration_scale 0
