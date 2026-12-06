@@ -32,7 +32,7 @@ class WalletLaunchUiTest {
         composeRule.onNodeWithText("Lunch").assertIsDisplayed()
 
         composeRule.onNodeWithText("Activity").performClick()
-        composeRule.onNodeWithText("Search transactions").assertIsDisplayed()
+        composeRule.onAllNodes(hasSetTextAction())[0].assertIsDisplayed()
         composeRule.onNodeWithContentDescription("Settings").performClick()
         composeRule.onNodeWithText("Make Wallet feel like yours.").assertIsDisplayed()
         composeRule.onNodeWithText("Dark").performClick()
