@@ -26,7 +26,7 @@ class WalletViewModel(app: Application) : AndroidViewModel(app) {
         val paise = rupees.toPaiseOrNull() ?: return
         if (title.isBlank() || paise <= 0 || category.isBlank()) return
         viewModelScope.launch {
-            repo.update(item.copy(title=title.trim(), amountPaise=paise, category=category.trim(), type=type, paymentMethod=method, note=note.trim()))
+            repo.update(item.copy(title=title.trim(), amountPaise=paise, category=category.trim(), type=type, paymentMethod=method, note=note.trim(), updatedAtMillis=System.currentTimeMillis()))
         }
     }
 
