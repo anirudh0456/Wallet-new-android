@@ -50,7 +50,7 @@ jobs:
           line = f"Unit tests: {totals['tests']} total, {totals['failures']} failures, {totals['errors']} errors, {totals['skipped']} skipped"
           print(line)
           with open(__import__('os').environ['GITHUB_STEP_SUMMARY'], 'a') as summary:
-              summary.write('## Unit test results\\n\\n' + line + '\\n')
+              summary.write('## Unit test results' + chr(10) + chr(10) + line + chr(10))
           if totals['failures'] or totals['errors']:
               raise SystemExit(1)
           PY
