@@ -51,7 +51,7 @@ abstract class WalletDatabase : RoomDatabase() {
                 database.execSQL("ALTER TABLE transactions ADD COLUMN updatedAtMillis INTEGER NOT NULL DEFAULT 0")
             }
         }
-        private val MIGRATION_2_3 = object : Migration(2, 3) {
+        internal val MIGRATION_2_3 = object : Migration(2, 3) {
             override fun migrate(database: SupportSQLiteDatabase) {
                 database.execSQL("CREATE TABLE IF NOT EXISTS category_budgets_new (category TEXT NOT NULL, monthKey TEXT NOT NULL, limitPaise INTEGER NOT NULL, PRIMARY KEY(category, monthKey))")
                 database.execSQL("INSERT INTO category_budgets_new (category, monthKey, limitPaise) SELECT category, strftime('%Y-%m', 'now', 'localtime'), limitPaise FROM category_budgets")
