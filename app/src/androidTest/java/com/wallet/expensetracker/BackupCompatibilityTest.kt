@@ -1,11 +1,18 @@
 package com.wallet.expensetracker
 
+import androidx.room.Room
 import androidx.test.ext.junit.runners.AndroidJUnit4
+import androidx.test.platform.app.InstrumentationRegistry
+import com.wallet.expensetracker.data.WalletDatabase
+import com.wallet.expensetracker.data.WalletRepository
+import kotlinx.coroutines.flow.first
+import kotlinx.coroutines.runBlocking
 import com.wallet.expensetracker.data.CategoryBudget
 import com.wallet.expensetracker.data.WalletTransaction
 import org.json.JSONObject
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertTrue
+import org.junit.Assert.fail
 import org.junit.Test
 import org.junit.runner.RunWith
 import java.time.LocalDate
