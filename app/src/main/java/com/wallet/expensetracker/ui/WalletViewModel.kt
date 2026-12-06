@@ -7,6 +7,11 @@ import com.wallet.expensetracker.data.*
 import kotlinx.coroutines.flow.SharingStarted
 import kotlinx.coroutines.flow.stateIn
 import kotlinx.coroutines.launch
+import java.math.BigDecimal
+import java.math.RoundingMode
+import java.text.DecimalFormat
+import java.text.DecimalFormatSymbols
+import java.util.Locale
 
 class WalletViewModel(app: Application) : AndroidViewModel(app) {
     private val database = WalletDatabase.get(app)
@@ -14,19 +19,59 @@ class WalletViewModel(app: Application) : AndroidViewModel(app) {
     val transactions = repo.transactions.stateIn(viewModelScope, SharingStarted.WhileSubscribed(5000), emptyList())
     val budgets = repo.budgets.stateIn(viewModelScope, SharingStarted.WhileSubscribed(5000), emptyList())
 
-    fun add(title: String, rupees: String, category: String, type: String, method: String, note: String = "") {
+    fun add(
+        title: String,
+        rupees: String,
+        category: String,
+        type: String,
+        method: String,
+        note: String = "",
+        dateMillis: Long = System.currentTimeMillis()
+    ) {
         val paise = rupees.toPaiseOrNull() ?: return
         if (title.isBlank() || paise <= 0 || category.isBlank()) return
+        if (type !in setOf("Expense", "Income") || method !in setOf("UPI", "Cash")) return
         viewModelScope.launch {
-            repo.add(WalletTransaction(title=title.trim(), amountPaise=paise, category=category.trim(), type=type, paymentMethod=method, note=note.trim()))
+            repo.add(
+                WalletTransaction(
+                    title = title.trim(),
+                    amountPaise = paise,
+                    category = category.trim(),
+                    type = type,
+                    paymentMethod = method,
+                    note = note.trim(),
+                    dateMillis = dateMillis
+                )
+            )
         }
     }
 
-    fun update(item: WalletTransaction, title: String, rupees: String, category: String, type: String, method: String, note: String = "") {
+    fun update(
+        item: WalletTransaction,
+        title: String,
+        rupees: String,
+        category: String,
+        type: String,
+        method: String,
+        note: String = "",
+        dateMillis: Long = item.dateMillis
+    ) {
         val paise = rupees.toPaiseOrNull() ?: return
         if (title.isBlank() || paise <= 0 || category.isBlank()) return
+        if (type !in setOf("Expense", "Income") || method !in setOf("UPI", "Cash")) return
         viewModelScope.launch {
-            repo.update(item.copy(title=title.trim(), amountPaise=paise, category=category.trim(), type=type, paymentMethod=method, note=note.trim(), updatedAtMillis=System.currentTimeMillis()))
+            repo.update(
+                item.copy(
+                    title = title.trim(),
+                    amountPaise = paise,
+                    category = category.trim(),
+                    type = type,
+                    paymentMethod = method,
+                    note = note.trim(),
+                    dateMillis = dateMillis,
+                    updatedAtMillis = System.currentTimeMillis()
+                )
+            )
         }
     }
 
@@ -47,17 +92,26 @@ class WalletViewModel(app: Application) : AndroidViewModel(app) {
         val paise = rupees.toPaiseOrNull() ?: return
         if (category.isNotBlank() && paise > 0) viewModelScope.launch { repo.setBudget(category.trim(), paise) }
     }
+
     fun removeBudget(category: String) = viewModelScope.launch { repo.deleteBudget(category) }
 }
 
 fun String.toPaiseOrNull(): Long? = try {
-    val value = trim().toBigDecimal()
-    if (value.scale() > 2 || value <= java.math.BigDecimal.ZERO) null
-    else value.movePointRight(2).longValueExact()
-} catch (_: Exception) { null }
+    val value = trim().toBigDecimal().stripTrailingZeros()
+    if (value.scale() > 2 || value <= BigDecimal.ZERO) null
+    else value.movePointRight(2).setScale(0, RoundingMode.UNNECESSARY).longValueExact()
+} catch (_: Exception) {
+    null
+}
 
 fun formatRupees(paise: Long): String {
-    val rupees = paise / 100
-    val cents = (paise % 100).toString().padStart(2, '0')
-    return "₹%,d.%s".format(java.util.Locale("en", "IN"), rupees, cents)
+    val amount = BigDecimal.valueOf(paise, 2).abs().setScale(2)
+    val whole = amount.setScale(0, RoundingMode.DOWN).toBigInteger().toString()
+    val grouped = if (whole.length <= 3) whole else {
+        val lastThree = whole.takeLast(3)
+        val prefix = whole.dropLast(3).reversed().chunked(2).joinToString(",").reversed()
+        "$prefix,$lastThree"
+    }
+    val fraction = amount.remainder(BigDecimal.ONE).movePointRight(2).toInt().toString().padStart(2, '0')
+    return (if (paise < 0) "−" else "") + "₹$grouped.$fraction"
 }

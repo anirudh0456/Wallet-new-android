@@ -1,28 +1,30 @@
 package com.wallet.expensetracker
 
+import android.app.Activity
 import android.app.DatePickerDialog
 import android.content.Intent
 import android.net.Uri
 import android.os.Bundle
 import android.widget.Toast
 import androidx.activity.ComponentActivity
+import androidx.activity.compose.BackHandler
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.compose.setContent
 import androidx.activity.result.contract.ActivityResultContracts
-import androidx.compose.animation.AnimatedVisibility
-import androidx.compose.animation.fadeIn
-import androidx.compose.animation.fadeOut
 import androidx.compose.foundation.Canvas
+import androidx.compose.foundation.Image
 import androidx.compose.foundation.background
+import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.horizontalScroll
 import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.rememberScrollState
-import androidx.compose.foundation.verticalScroll
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.foundation.text.KeyboardOptions
+import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.rounded.*
 import androidx.compose.material3.*
@@ -32,16 +34,30 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.toArgb
 import androidx.compose.ui.geometry.CornerRadius
 import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.geometry.Size
 import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.platform.LocalView
+import androidx.compose.ui.res.painterResource
 import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.text.input.KeyboardType
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
+import androidx.core.view.WindowCompat
+import androidx.core.view.WindowInsetsControllerCompat
 import androidx.lifecycle.viewmodel.compose.viewModel
 import com.wallet.expensetracker.data.CategoryBudget
 import com.wallet.expensetracker.data.WalletTransaction
+import com.wallet.expensetracker.data.budgetProgress
+import com.wallet.expensetracker.data.categoryExpenseTotals
+import com.wallet.expensetracker.data.isInMonth
+import com.wallet.expensetracker.data.monthRange
+import com.wallet.expensetracker.data.monthlyCashFlow
+import com.wallet.expensetracker.data.summarizeMoney
+import com.wallet.expensetracker.ui.WalletColors
+import com.wallet.expensetracker.ui.WalletTheme
 import com.wallet.expensetracker.ui.WalletViewModel
 import com.wallet.expensetracker.ui.formatRupees
 import com.wallet.expensetracker.ui.toPaiseOrNull
@@ -55,123 +71,141 @@ import java.util.Locale
 class MainActivity : ComponentActivity() {
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
+        WindowCompat.setDecorFitsSystemWindows(window, true)
         setContent { WalletApp() }
     }
 }
 
-private val WalletBlue = Color(0xFF4778D5)
-private val WalletMint = Color(0xFF75CDB5)
-private val WalletCoral = Color(0xFFE58C83)
-private val Categories = listOf("Food", "Travel", "Shopping", "Bills", "Entertainment", "Health", "Education", "Salary", "Other")
+private val walletCategories = listOf("Food", "Travel", "Shopping", "Bills", "Entertainment", "Health", "Education", "Salary", "Other")
 
 @Composable
 fun WalletApp(vm: WalletViewModel = viewModel()) {
     val context = LocalContext.current
+    val view = LocalView.current
     val preferences = remember { context.getSharedPreferences("wallet_preferences", 0) }
-    var dark by remember { mutableStateOf(preferences.getBoolean("dark_theme", false)) }
-    val colors = if (dark) darkColorScheme(
-        primary = Color(0xFF9DBBFF), secondary = Color(0xFF8EDBC8),
-        background = Color(0xFF10141C), surface = Color(0xFF191F2A),
-        surfaceVariant = Color(0xFF252D3A)
-    ) else lightColorScheme(
-        primary = WalletBlue, secondary = Color(0xFF268B78),
-        background = Color(0xFFF3F6FB), surface = Color(0xFFFFFFFF),
-        surfaceVariant = Color(0xFFE9EEF6)
-    )
+    var themeMode by remember { mutableStateOf(preferences.getString("theme_mode", if (preferences.getBoolean("dark_theme", false)) "dark" else "light") ?: "system") }
+    var onboardingComplete by remember { mutableStateOf(preferences.getBoolean("onboarding_complete", false)) }
+    val dark = when (themeMode) {
+        "dark" -> true
+        "light" -> false
+        else -> androidx.compose.foundation.isSystemInDarkTheme()
+    }
     val transactions by vm.transactions.collectAsState()
     val budgets by vm.budgets.collectAsState()
     var tab by remember { mutableStateOf("Home") }
     var showAdd by remember { mutableStateOf(false) }
     var editing by remember { mutableStateOf<WalletTransaction?>(null) }
+    var addType by remember { mutableStateOf("Expense") }
     var showSettings by remember { mutableStateOf(false) }
     var showProfile by remember { mutableStateOf(false) }
-    var typeFilter by remember { mutableStateOf("All") }
-    var periodFilter by remember { mutableStateOf("This month") }
-    var categoryFilter by remember { mutableStateOf("All") }
-    var activityDate by remember { mutableStateOf<Long?>(null) }
     var pendingBackup by remember { mutableStateOf("") }
+    var pendingRestore by remember { mutableStateOf<Pair<List<WalletTransaction>, List<CategoryBudget>>?>(null) }
 
+    val total = remember(transactions) { summarizeMoney(transactions) }
     val backupLauncher = rememberLauncherForActivityResult(ActivityResultContracts.CreateDocument("application/json")) { uri: Uri? ->
-        if (uri != null) {
-            runCatching { context.contentResolver.openOutputStream(uri)?.bufferedWriter()?.use { it.write(pendingBackup) } }
-                .onSuccess { Toast.makeText(context, "Backup saved", Toast.LENGTH_SHORT).show() }
-                .onFailure { Toast.makeText(context, "Could not save backup", Toast.LENGTH_LONG).show() }
+        if (uri != null) runCatching {
+            context.contentResolver.openOutputStream(uri)?.bufferedWriter()?.use { writer ->
+                requireNotNull(writer) { "Unable to open the destination file" }.write(pendingBackup)
+            } ?: error("Unable to open the destination file")
+        }.onSuccess {
+            Toast.makeText(context, "Backup saved successfully", Toast.LENGTH_SHORT).show()
+        }.onFailure {
+            Toast.makeText(context, "Could not save backup: " + (it.message ?: "Unknown error"), Toast.LENGTH_LONG).show()
         }
     }
     val csvLauncher = rememberLauncherForActivityResult(ActivityResultContracts.CreateDocument("text/csv")) { uri: Uri? ->
-        if (uri != null) {
+        if (uri != null) runCatching {
             val csv = transactionsToCsv(transactions)
-            runCatching { context.contentResolver.openOutputStream(uri)?.bufferedWriter()?.use { it.write(csv) } }
-                .onSuccess { Toast.makeText(context, "CSV exported", Toast.LENGTH_SHORT).show() }
-                .onFailure { Toast.makeText(context, "Could not export CSV", Toast.LENGTH_LONG).show() }
+            context.contentResolver.openOutputStream(uri)?.bufferedWriter()?.use { writer ->
+                requireNotNull(writer) { "Unable to open the destination file" }.write(csv)
+            } ?: error("Unable to open the destination file")
+        }.onSuccess {
+            Toast.makeText(context, "CSV exported successfully", Toast.LENGTH_SHORT).show()
+        }.onFailure {
+            Toast.makeText(context, "Could not export CSV: " + (it.message ?: "Unknown error"), Toast.LENGTH_LONG).show()
         }
     }
     val restoreLauncher = rememberLauncherForActivityResult(ActivityResultContracts.OpenDocument()) { uri: Uri? ->
-        if (uri != null) {
-            val result = runCatching {
-                context.contentResolver.openInputStream(uri)?.bufferedReader()?.use { it.readText() }
-                    ?: error("Unable to read selected file")
-            }.mapCatching(::parseBackup)
-            result.onSuccess { (items, limits) ->
-                vm.restore(items, limits) { ok, error ->
-                    Toast.makeText(context, if (ok) "Backup restored" else (error ?: "Restore failed"), Toast.LENGTH_LONG).show()
-                }
-            }.onFailure { Toast.makeText(context, "Invalid backup: ${it.message}", Toast.LENGTH_LONG).show() }
+        if (uri != null) runCatching {
+            val json = context.contentResolver.openInputStream(uri)?.bufferedReader()?.use { it.readText() }
+                ?: error("Unable to read selected file")
+            require(json.length <= 20_000_000) { "Backup file is too large" }
+            parseBackup(json)
+        }.onSuccess { parsed ->
+            pendingRestore = parsed
+        }.onFailure {
+            Toast.makeText(context, "Invalid backup: " + (it.message ?: "Unknown error"), Toast.LENGTH_LONG).show()
         }
     }
 
-    val totalExpense = transactions.filter { it.type == "Expense" }.sumOf { it.amountPaise }
-    val totalIncome = transactions.filter { it.type == "Income" }.sumOf { it.amountPaise }
-    val currentMonthExpenses = transactions.filter { it.type == "Expense" && inMonth(it.dateMillis, 0) }.sumOf { it.amountPaise }
+    SideEffect {
+        val activity = view.context as? Activity
+        activity?.window?.let { window ->
+            window.statusBarColor = (if (dark) WalletColors.DarkBackground else WalletColors.LightBackground).toArgb()
+            window.navigationBarColor = (if (dark) WalletColors.DarkBackground else WalletColors.LightBackground).toArgb()
+            val controller = WindowInsetsControllerCompat(window, view)
+            controller.isAppearanceLightStatusBars = !dark
+            controller.isAppearanceLightNavigationBars = !dark
+        }
+    }
 
-    MaterialTheme(colorScheme = colors) {
+    BackHandler(enabled = showSettings || showProfile) {
+        showSettings = false
+        showProfile = false
+    }
+    WalletTheme(darkTheme = dark) {
         Scaffold(
             containerColor = MaterialTheme.colorScheme.background,
             bottomBar = {
-                NavigationBar(
-                    containerColor = MaterialTheme.colorScheme.surface.copy(alpha = .97f),
-                    tonalElevation = 0.dp
-                ) {
-                    listOf(
-                        Triple("Home", Icons.Rounded.Home, "Home"),
-                        Triple("Activity", Icons.Rounded.ReceiptLong, "Activity"),
-                        Triple("Add", Icons.Rounded.AddCircle, "Add"),
-                        Triple("Budget", Icons.Rounded.PieChart, "Budget"),
-                        Triple("Insights", Icons.Rounded.Insights, "Insights")
-                    ).forEach { (name, icon, _) ->
-                        NavigationBarItem(
-                            selected = tab == name,
-                            onClick = { if (name == "Add") { editing = null; showAdd = true } else { tab = name; showSettings = false; showProfile = false } },
-                            icon = { Icon(icon, contentDescription = name) },
-                            label = { Text(name) }
-                        )
-                    }
+                if (onboardingComplete) {
+                    WalletBottomBar(
+                        selected = tab,
+                        onSelect = { destination ->
+                            if (destination == "Add") {
+                                editing = null
+                                addType = "Expense"
+                                showAdd = true
+                            } else {
+                                tab = destination
+                                showSettings = false
+                                showProfile = false
+                            }
+                        }
+                    )
                 }
             }
-        ) { padding ->
-            Column(Modifier.fillMaxSize().padding(padding).padding(horizontal = 18.dp)) {
-                Row(
-                    Modifier.fillMaxWidth().padding(top = 15.dp, bottom = 12.dp),
-                    horizontalArrangement = Arrangement.SpaceBetween,
-                    verticalAlignment = Alignment.CenterVertically
-                ) {
-                    Column {
-                        Text("W A L L E T", color = WalletBlue, style = MaterialTheme.typography.labelMedium, fontWeight = FontWeight.Bold)
-                        Text(
-                            when { showSettings -> "Settings"; showProfile -> "Profile"; else -> tab },
-                            style = MaterialTheme.typography.headlineMedium, fontWeight = FontWeight.Bold
-                        )
+        ) { scaffoldPadding ->
+            if (!onboardingComplete) {
+                OnboardingScreen(
+                    modifier = Modifier.fillMaxSize().padding(scaffoldPadding),
+                    onContinue = {
+                        preferences.edit().putBoolean("onboarding_complete", true).apply()
+                        onboardingComplete = true
                     }
-                    Row {
-                        IconButton(onClick = { showProfile = !showProfile; showSettings = false }) { Icon(Icons.Rounded.AccountCircle, "Profile") }
-                        IconButton(onClick = { showSettings = !showSettings; showProfile = false }) { Icon(Icons.Rounded.Settings, "Settings") }
-                    }
-                }
-
+                )
+            } else {
+            Column(
+                Modifier.fillMaxSize()
+                    .padding(scaffoldPadding)
+                    .padding(horizontal = 20.dp)
+            ) {
+                AppHeader(
+                    title = when {
+                        showSettings -> "Settings"
+                        showProfile -> "Profile"
+                        else -> tab
+                    },
+                    onProfile = { showProfile = !showProfile; showSettings = false },
+                    onSettings = { showSettings = !showSettings; showProfile = false }
+                )
                 when {
                     showSettings -> SettingsScreen(
-                        dark = dark,
-                        onDarkChange = { dark = it; preferences.edit().putBoolean("dark_theme", it).apply() },
+                        modifier = Modifier.weight(1f),
+                        themeMode = themeMode,
+                        onThemeChange = {
+                            themeMode = it
+                            preferences.edit().putString("theme_mode", it).remove("dark_theme").apply()
+                        },
                         onBackup = {
                             pendingBackup = createBackup(transactions, budgets)
                             backupLauncher.launch("wallet-backup.json")
@@ -179,374 +213,1032 @@ fun WalletApp(vm: WalletViewModel = viewModel()) {
                         onRestore = { restoreLauncher.launch(arrayOf("application/json", "text/json", "*/*")) },
                         onCsv = { csvLauncher.launch("wallet-transactions.csv") }
                     )
-                    showProfile -> ProfileScreen(transactions.size, totalIncome, totalExpense)
-                    tab == "Home" -> {
-                        BalanceCard(totalIncome - totalExpense)
-                        Row(Modifier.fillMaxWidth().padding(top = 14.dp), horizontalArrangement = Arrangement.spacedBy(12.dp)) {
-                            MetricCard("Income", totalIncome, Modifier.weight(1f), WalletMint)
-                            MetricCard("Expenses", totalExpense, Modifier.weight(1f), WalletCoral)
-                        }
-                        Row(Modifier.fillMaxWidth().padding(top = 18.dp, bottom = 8.dp), horizontalArrangement = Arrangement.SpaceBetween, verticalAlignment = Alignment.CenterVertically) {
-                            SectionTitle("Recent activity")
-                            TextButton(onClick = { tab = "Activity"; showProfile = false; showSettings = false }) { Text("See all") }
-                        }
-                        TransactionList(transactions.take(8), onEdit = { editing = it; showAdd = true }, onDelete = vm::delete, modifier = Modifier.weight(1f))
-                    }
-                    tab == "Activity" -> {
-                        Row(Modifier.horizontalScroll(rememberScrollState()), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                            listOf("All", "Expense", "Income").forEach { item ->
-                                FilterChip(selected = typeFilter == item, onClick = { typeFilter = item }, label = { Text(item) })
-                            }
-                        }
-                        Row(Modifier.horizontalScroll(rememberScrollState()), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                            listOf("All time", "This month", "Last month").forEach { item ->
-                                FilterChip(selected = periodFilter == item, onClick = { periodFilter = item }, label = { Text(item) })
-                            }
-                        }
-                        Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                            OutlinedButton(onClick = {
-                                val cal = Calendar.getInstance()
-                                DatePickerDialog(context, { _, year, month, day ->
-                                    activityDate = Calendar.getInstance().apply { set(year, month, day, 0, 0, 0); set(Calendar.MILLISECOND, 0) }.timeInMillis
-                                }, cal.get(Calendar.YEAR), cal.get(Calendar.MONTH), cal.get(Calendar.DAY_OF_MONTH)).show()
-                            }) { Icon(Icons.Rounded.CalendarMonth, null); Spacer(Modifier.width(6.dp)); Text(activityDate?.let { SimpleDateFormat("dd MMM yyyy", Locale.getDefault()).format(Date(it)) } ?: "Choose date") }
-                            if (activityDate != null) TextButton(onClick = { activityDate = null }) { Text("Clear") }
-                        }
-                        Row(Modifier.horizontalScroll(rememberScrollState()), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                            (listOf("All") + transactions.map { it.category }.distinct().sorted()).forEach { item ->
-                                FilterChip(selected = categoryFilter == item, onClick = { categoryFilter = item }, label = { Text(item) })
-                            }
-                        }
-                        val filtered = transactions.filter { item ->
-                            (typeFilter == "All" || item.type == typeFilter) &&
-                                (activityDate?.let { sameCalendarDay(item.dateMillis, it) } ?: matchesPeriod(item.dateMillis, periodFilter)) &&
-                                (categoryFilter == "All" || item.category == categoryFilter)
-                        }
-                        Text("${filtered.size} transactions", color = MaterialTheme.colorScheme.onSurfaceVariant, modifier = Modifier.padding(vertical = 8.dp))
-                        TransactionList(filtered, onEdit = { editing = it; showAdd = true }, onDelete = vm::delete, modifier = Modifier.weight(1f))
-                    }
-                    tab == "Budget" -> {
-                        BudgetScreen(
-                            budgets = budgets,
-                            transactions = transactions,
-                            onSave = vm::budget,
-                            onRemove = vm::removeBudget
-                        )
-                    }
-                    else -> InsightsScreen(transactions)
+                    showProfile -> ProfileScreen(Modifier.weight(1f), total)
+                    tab == "Home" -> HomeScreen(
+                        modifier = Modifier.weight(1f),
+                        transactions = transactions,
+                        budgets = budgets,
+                        onAddExpense = { addType = "Expense"; editing = null; showAdd = true },
+                        onAddIncome = { addType = "Income"; editing = null; showAdd = true },
+                        onEdit = { editing = it; addType = it.type; showAdd = true },
+                        onDelete = vm::delete,
+                        onSeeAll = { tab = "Activity" },
+                        onBudget = { tab = "Budget" }
+                    )
+                    tab == "Activity" -> ActivityScreen(
+                        modifier = Modifier.weight(1f),
+                        transactions = transactions,
+                        onEdit = { editing = it; addType = it.type; showAdd = true },
+                        onDelete = vm::delete
+                    )
+                    tab == "Budget" -> BudgetScreen(
+                        modifier = Modifier.weight(1f),
+                        budgets = budgets,
+                        transactions = transactions,
+                        onSave = vm::budget,
+                        onRemove = vm::removeBudget
+                    )
+                    else -> InsightsScreen(Modifier.weight(1f), transactions)
                 }
             }
-            if (showAdd) {
-                TransactionDialog(
-                    initial = editing,
-                    onDismiss = { showAdd = false; editing = null },
-                    onSave = { original, title, amount, category, type, method, note ->
-                        if (original == null) vm.add(title, amount, category, type, method, note)
-                        else vm.update(original, title, amount, category, type, method, note)
-                        showAdd = false
-                        editing = null
+            }
+        }
+
+        if (onboardingComplete && showAdd) {
+            TransactionSheet(
+                initial = editing,
+                initialType = addType,
+                onDismiss = { showAdd = false; editing = null },
+                onSave = { original, title, amount, category, type, method, note, dateMillis ->
+                    if (original == null) vm.add(title, amount, category, type, method, note, dateMillis)
+                    else vm.update(original, title, amount, category, type, method, note, dateMillis)
+                    showAdd = false
+                    editing = null
+                    Toast.makeText(context, if (original == null) "Transaction saved" else "Transaction updated", Toast.LENGTH_SHORT).show()
+                }
+            )
+        }
+
+        if (onboardingComplete) pendingRestore?.let { parsed ->
+            AlertDialog(
+                onDismissRequest = { pendingRestore = null },
+                icon = { Icon(Icons.Rounded.Restore, contentDescription = null) },
+                title = { Text("Replace current Wallet data?") },
+                text = {
+                    Text("This backup contains " + parsed.first.size + " transactions and " + parsed.second.size +
+                        " budgets. Restoring it will replace all current transactions and budgets on this device. Export a backup first if you need to keep them.")
+                },
+                confirmButton = {
+                    TextButton(onClick = {
+                        vm.restore(parsed.first, parsed.second) { success, error ->
+                            Toast.makeText(context, if (success) "Backup restored" else (error ?: "Restore failed"), Toast.LENGTH_LONG).show()
+                        }
+                        pendingRestore = null
+                    }) { Text("Replace and restore", color = MaterialTheme.colorScheme.error) }
+                },
+                dismissButton = { TextButton(onClick = { pendingRestore = null }) { Text("Cancel") } }
+            )
+        }
+    }
+}
+
+@Composable
+private fun OnboardingScreen(modifier: Modifier, onContinue: () -> Unit) {
+    Column(
+        modifier.fillMaxSize().background(MaterialTheme.colorScheme.background).padding(horizontal = 25.dp, vertical = 28.dp),
+        verticalArrangement = Arrangement.SpaceBetween
+    ) {
+        Column {
+            Image(painterResource(R.drawable.ic_wallet_mark), contentDescription = "Wallet logo", modifier = Modifier.size(76.dp))
+            Text("A clearer view of your money.", style = MaterialTheme.typography.displayMedium, modifier = Modifier.padding(top = 28.dp))
+            Text(
+                "A thoughtful place to record what comes in, what goes out, and what matters next.",
+                style = MaterialTheme.typography.bodyLarge,
+                color = MaterialTheme.colorScheme.onSurfaceVariant,
+                modifier = Modifier.padding(top = 12.dp)
+            )
+            Spacer(Modifier.height(28.dp))
+            OnboardingPoint(Icons.Rounded.EditNote, "Simple by design", "Add income and expenses in a few moments.")
+            OnboardingPoint(Icons.Rounded.Insights, "Understand your habits", "See real spending patterns and category budgets.")
+            OnboardingPoint(Icons.Rounded.Shield, "Private by default", "Your financial records stay on this device.")
+        }
+        Column {
+            Button(onClick = onContinue, modifier = Modifier.fillMaxWidth().height(54.dp), shape = RoundedCornerShape(17.dp)) {
+                Text("Get started")
+            }
+            Text(
+                "No sign-up · No bank connection · No payment processing",
+                style = MaterialTheme.typography.bodySmall,
+                color = MaterialTheme.colorScheme.onSurfaceVariant,
+                modifier = Modifier.fillMaxWidth().padding(top = 13.dp),
+                textAlign = androidx.compose.ui.text.style.TextAlign.Center
+            )
+        }
+    }
+}
+
+@Composable
+private fun OnboardingPoint(icon: androidx.compose.ui.graphics.vector.ImageVector, title: String, description: String) {
+    Row(Modifier.fillMaxWidth().padding(vertical = 11.dp), verticalAlignment = Alignment.CenterVertically) {
+        Box(Modifier.size(44.dp).clip(RoundedCornerShape(15.dp)).background(MaterialTheme.colorScheme.surfaceVariant), contentAlignment = Alignment.Center) {
+            Icon(icon, contentDescription = null, tint = MaterialTheme.colorScheme.primary, modifier = Modifier.size(21.dp))
+        }
+        Column(Modifier.padding(start = 13.dp)) {
+            Text(title, style = MaterialTheme.typography.titleMedium)
+            Text(description, style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
+        }
+    }
+}
+
+@Composable
+private fun AppHeader(title: String, onProfile: () -> Unit, onSettings: () -> Unit) {
+    Row(
+        Modifier.fillMaxWidth().padding(top = 12.dp, bottom = 14.dp),
+        verticalAlignment = Alignment.CenterVertically
+    ) {
+        Image(
+            painter = painterResource(R.drawable.ic_wallet_mark),
+            contentDescription = "Wallet",
+            modifier = Modifier.size(42.dp)
+        )
+        Column(Modifier.weight(1f).padding(start = 11.dp)) {
+            Text("WALLET", style = MaterialTheme.typography.titleMedium, letterSpacing = 1.8.sp, color = MaterialTheme.colorScheme.primary)
+            Text(title, style = MaterialTheme.typography.headlineMedium)
+        }
+        IconButton(onClick = onProfile) {
+            Icon(Icons.Rounded.AccountCircle, contentDescription = "Profile", tint = MaterialTheme.colorScheme.onSurfaceVariant)
+        }
+        IconButton(onClick = onSettings) {
+            Icon(Icons.Rounded.Settings, contentDescription = "Settings", tint = MaterialTheme.colorScheme.onSurfaceVariant)
+        }
+    }
+}
+
+@Composable
+private fun WalletBottomBar(selected: String, onSelect: (String) -> Unit) {
+    Surface(
+        modifier = Modifier.fillMaxWidth().padding(start = 16.dp, end = 16.dp, top = 6.dp, bottom = 9.dp),
+        shape = RoundedCornerShape(26.dp),
+        color = MaterialTheme.colorScheme.surface.copy(alpha = 0.98f),
+        contentColor = MaterialTheme.colorScheme.onSurface,
+        border = androidx.compose.foundation.BorderStroke(1.dp, MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.75f)),
+        shadowElevation = 7.dp,
+        tonalElevation = 2.dp
+    ) {
+        Row(
+            Modifier.fillMaxWidth().height(72.dp).padding(horizontal = 7.dp, vertical = 7.dp),
+            verticalAlignment = Alignment.CenterVertically,
+            horizontalArrangement = Arrangement.spacedBy(2.dp)
+        ) {
+            BottomItem("Home", Icons.Rounded.Home, selected == "Home", Modifier.weight(1f)) { onSelect("Home") }
+            BottomItem("Activity", Icons.Rounded.ReceiptLong, selected == "Activity", Modifier.weight(1f)) { onSelect("Activity") }
+            Column(
+                Modifier.weight(1f).fillMaxHeight().clickable { onSelect("Add") },
+                horizontalAlignment = Alignment.CenterHorizontally,
+                verticalArrangement = Arrangement.Center
+            ) {
+                Box(
+                    Modifier.size(42.dp).clip(CircleShape).background(MaterialTheme.colorScheme.primary),
+                    contentAlignment = Alignment.Center
+                ) {
+                    Icon(Icons.Rounded.Add, contentDescription = "Add transaction", tint = MaterialTheme.colorScheme.onPrimary, modifier = Modifier.size(25.dp))
+                }
+                Text("Add", style = MaterialTheme.typography.labelMedium, color = MaterialTheme.colorScheme.primary, modifier = Modifier.padding(top = 2.dp))
+            }
+            BottomItem("Budget", Icons.Rounded.PieChart, selected == "Budget", Modifier.weight(1f)) { onSelect("Budget") }
+            BottomItem("Insights", Icons.Rounded.Insights, selected == "Insights", Modifier.weight(1f)) { onSelect("Insights") }
+        }
+    }
+}
+
+@Composable
+private fun BottomItem(label: String, icon: androidx.compose.ui.graphics.vector.ImageVector, selected: Boolean, modifier: Modifier = Modifier, onClick: () -> Unit) {
+    Column(
+        modifier.fillMaxHeight().clip(RoundedCornerShape(18.dp))
+            .background(if (selected) MaterialTheme.colorScheme.primary.copy(alpha = 0.09f) else Color.Transparent)
+            .clickable(onClick = onClick).padding(vertical = 5.dp),
+        horizontalAlignment = Alignment.CenterHorizontally,
+        verticalArrangement = Arrangement.Center
+    ) {
+        Icon(icon, contentDescription = label, tint = if (selected) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.onSurfaceVariant, modifier = Modifier.size(21.dp))
+        Text(label, style = MaterialTheme.typography.labelMedium, color = if (selected) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.onSurfaceVariant, maxLines = 1)
+    }
+}
+
+@Composable
+private fun HomeScreen(
+    modifier: Modifier,
+    transactions: List<WalletTransaction>,
+    budgets: List<CategoryBudget>,
+    onAddExpense: () -> Unit,
+    onAddIncome: () -> Unit,
+    onEdit: (WalletTransaction) -> Unit,
+    onDelete: (WalletTransaction) -> Unit,
+    onSeeAll: () -> Unit,
+    onBudget: () -> Unit
+) {
+    val now = remember { System.currentTimeMillis() }
+    val month = remember(transactions) { summarizeMoney(transactions.filter { it.dateMillis in monthRange() }) }
+    val total = remember(transactions) { summarizeMoney(transactions) }
+    val dateLabel = remember { SimpleDateFormat("EEEE, d MMMM", Locale.getDefault()).format(Date()) }
+    val spendingByCategory = remember(transactions) { categoryExpenseTotals(transactions, monthRange()) }
+    LazyColumn(
+        modifier = modifier.fillMaxWidth(),
+        contentPadding = PaddingValues(bottom = 18.dp),
+        verticalArrangement = Arrangement.spacedBy(15.dp)
+    ) {
+        item {
+            Column(Modifier.padding(top = 3.dp)) {
+                Text(greeting(), style = MaterialTheme.typography.headlineLarge)
+                Text(dateLabel, style = MaterialTheme.typography.bodyMedium, color = MaterialTheme.colorScheme.onSurfaceVariant)
+            }
+        }
+        item { BalancePanel(total.netPaise, month.netPaise) }
+        item {
+            Row(horizontalArrangement = Arrangement.spacedBy(11.dp)) {
+                MoneyMetric("Income this month", month.incomePaise, WalletColors.MintStrong, Modifier.weight(1f))
+                MoneyMetric("Spent this month", month.expensePaise, WalletColors.Coral, Modifier.weight(1f))
+            }
+        }
+        item {
+            Row(horizontalArrangement = Arrangement.spacedBy(10.dp)) {
+                QuickAction("Add expense", Icons.Rounded.ArrowUpward, Modifier.weight(1f), onAddExpense)
+                QuickAction("Add income", Icons.Rounded.ArrowDownward, Modifier.weight(1f), onAddIncome)
+            }
+        }
+        item {
+            Row(verticalAlignment = Alignment.CenterVertically) {
+                Column(Modifier.weight(1f)) {
+                    Text("Budget pulse", style = MaterialTheme.typography.titleLarge)
+                    Text("Your category limits this month", style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
+                }
+                TextButton(onClick = onBudget) { Text("View all") }
+            }
+        }
+        if (budgets.isEmpty()) {
+            item { EmptyPanel("No budgets yet", "Set a category limit to keep monthly spending in view.", "Create budget", onBudget) }
+        } else {
+            items(budgets.take(2), key = { "home-budget-" + it.category }) { budget ->
+                val spent = spendingByCategory[budget.category] ?: 0L
+                BudgetProgressCard(budget, spent, compact = true, onEdit = onBudget, onDelete = onBudget)
+            }
+        }
+        item {
+            Row(verticalAlignment = Alignment.CenterVertically) {
+                Text("Recent activity", style = MaterialTheme.typography.titleLarge, modifier = Modifier.weight(1f))
+                TextButton(onClick = onSeeAll) { Text("See all") }
+            }
+        }
+        if (transactions.isEmpty()) {
+            item { EmptyPanel("A clearer picture starts here", "Add your first transaction. Wallet keeps it on this device.", "Add transaction", onAddExpense) }
+        } else {
+            items(transactions.take(5), key = { it.id }) { item ->
+                TransactionRow(item, onEdit, onDelete)
+            }
+        }
+    }
+}
+
+private fun greeting(): String {
+    val hour = Calendar.getInstance().get(Calendar.HOUR_OF_DAY)
+    return when {
+        hour < 12 -> "Good morning"
+        hour < 17 -> "Good afternoon"
+        else -> "Good evening"
+    }
+}
+
+@Composable
+private fun BalancePanel(netPaise: Long, monthNetPaise: Long) {
+    Box(
+        Modifier.fillMaxWidth().clip(RoundedCornerShape(28.dp))
+            .background(Brush.linearGradient(listOf(WalletColors.ForestDeep, WalletColors.Forest, Color(0xFF286B54))))
+            .padding(22.dp)
+    ) {
+        Column {
+            Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween, verticalAlignment = Alignment.CenterVertically) {
+                Text("TRACKED BALANCE", color = Color.White.copy(alpha = 0.72f), style = MaterialTheme.typography.labelLarge, letterSpacing = 1.2.sp)
+                Icon(Icons.Rounded.AccountBalanceWallet, contentDescription = null, tint = WalletColors.Mint, modifier = Modifier.size(21.dp))
+            }
+            Text(
+                formatRupees(netPaise),
+                color = Color.White,
+                style = MaterialTheme.typography.displayMedium,
+                modifier = Modifier.padding(top = 9.dp),
+                maxLines = 1
+            )
+            Text("Income minus expenses recorded in Wallet", color = Color.White.copy(alpha = 0.72f), style = MaterialTheme.typography.bodySmall)
+            Spacer(Modifier.height(18.dp))
+            Row(
+                Modifier.fillMaxWidth().clip(RoundedCornerShape(16.dp))
+                    .background(Color.White.copy(alpha = 0.10f)).padding(horizontal = 13.dp, vertical = 11.dp),
+                verticalAlignment = Alignment.CenterVertically
+            ) {
+                Icon(if (monthNetPaise >= 0) Icons.Rounded.TrendingUp else Icons.Rounded.TrendingDown, contentDescription = null, tint = WalletColors.Mint, modifier = Modifier.size(19.dp))
+                Text("  This month's net", color = Color.White.copy(alpha = 0.8f), style = MaterialTheme.typography.bodySmall, modifier = Modifier.weight(1f))
+                Text(formatRupees(monthNetPaise), color = Color.White, style = MaterialTheme.typography.titleMedium)
+            }
+        }
+    }
+}
+
+@Composable
+private fun MoneyMetric(label: String, amount: Long, accent: Color, modifier: Modifier = Modifier) {
+    Surface(
+        modifier = modifier,
+        shape = RoundedCornerShape(21.dp),
+        color = MaterialTheme.colorScheme.surface,
+        border = androidx.compose.foundation.BorderStroke(1.dp, MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.75f))
+    ) {
+        Column(Modifier.padding(15.dp)) {
+            Box(Modifier.size(7.dp).clip(CircleShape).background(accent))
+            Text(label, style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant, modifier = Modifier.padding(top = 10.dp))
+            Text(formatRupees(amount), style = MaterialTheme.typography.titleLarge, color = MaterialTheme.colorScheme.onSurface, maxLines = 1)
+        }
+    }
+}
+
+@Composable
+private fun QuickAction(label: String, icon: androidx.compose.ui.graphics.vector.ImageVector, modifier: Modifier = Modifier, onClick: () -> Unit) {
+    Surface(
+        modifier = modifier.clickable(onClick = onClick),
+        shape = RoundedCornerShape(17.dp),
+        color = MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.65f),
+        border = androidx.compose.foundation.BorderStroke(1.dp, MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.5f))
+    ) {
+        Row(Modifier.padding(horizontal = 13.dp, vertical = 13.dp), verticalAlignment = Alignment.CenterVertically) {
+            Icon(icon, contentDescription = null, tint = MaterialTheme.colorScheme.primary, modifier = Modifier.size(19.dp))
+            Text(label, style = MaterialTheme.typography.labelLarge, modifier = Modifier.padding(start = 8.dp))
+        }
+    }
+}
+
+@Composable
+private fun TransactionRow(
+    item: WalletTransaction,
+    onEdit: (WalletTransaction) -> Unit,
+    onDelete: (WalletTransaction) -> Unit
+) {
+    var confirmDelete by remember(item.id) { mutableStateOf(false) }
+    Surface(
+        modifier = Modifier.fillMaxWidth().clickable { onEdit(item) },
+        shape = RoundedCornerShape(19.dp),
+        color = MaterialTheme.colorScheme.surface,
+        border = androidx.compose.foundation.BorderStroke(1.dp, MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.55f))
+    ) {
+        Row(
+            Modifier.padding(horizontal = 13.dp, vertical = 12.dp),
+            verticalAlignment = Alignment.CenterVertically
+        ) {
+            Box(
+                Modifier.size(43.dp).clip(RoundedCornerShape(15.dp))
+                    .background(if (item.type == "Income") WalletColors.Mint.copy(alpha = 0.55f) else MaterialTheme.colorScheme.surfaceVariant),
+                contentAlignment = Alignment.Center
+            ) {
+                Icon(categoryIcon(item.category), contentDescription = item.category, tint = if (item.type == "Income") WalletColors.Forest else MaterialTheme.colorScheme.primary, modifier = Modifier.size(21.dp))
+            }
+            Column(Modifier.weight(1f).padding(start = 11.dp)) {
+                Text(item.title, style = MaterialTheme.typography.titleMedium, maxLines = 1)
+                Text(
+                    item.category + "  ·  " + item.paymentMethod + "  ·  " + SimpleDateFormat("d MMM", Locale.getDefault()).format(Date(item.dateMillis)),
+                    style = MaterialTheme.typography.bodySmall,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                    maxLines = 1
+                )
+            }
+            Column(horizontalAlignment = Alignment.End) {
+                Text(
+                    (if (item.type == "Income") "+" else "−") + formatRupees(item.amountPaise),
+                    style = MaterialTheme.typography.titleMedium,
+                    color = if (item.type == "Income") WalletColors.MintStrong else MaterialTheme.colorScheme.onSurface,
+                    maxLines = 1
+                )
+                Row {
+                    IconButton(onClick = { onEdit(item) }, modifier = Modifier.size(28.dp)) {
+                        Icon(Icons.Rounded.Edit, contentDescription = "Edit", modifier = Modifier.size(15.dp), tint = MaterialTheme.colorScheme.onSurfaceVariant)
                     }
+                    IconButton(onClick = { confirmDelete = true }, modifier = Modifier.size(28.dp)) {
+                        Icon(Icons.Rounded.DeleteOutline, contentDescription = "Delete", modifier = Modifier.size(16.dp), tint = MaterialTheme.colorScheme.onSurfaceVariant)
+                    }
+                }
+            }
+        }
+    }
+    if (confirmDelete) {
+        AlertDialog(
+            onDismissRequest = { confirmDelete = false },
+            icon = { Icon(Icons.Rounded.DeleteOutline, contentDescription = null) },
+            title = { Text("Delete transaction?") },
+            text = { Text("This permanently removes " + item.title + " from this device.") },
+            confirmButton = {
+                TextButton(onClick = { onDelete(item); confirmDelete = false }) { Text("Delete", color = MaterialTheme.colorScheme.error) }
+            },
+            dismissButton = { TextButton(onClick = { confirmDelete = false }) { Text("Cancel") } }
+        )
+    }
+}
+
+private fun categoryIcon(category: String): androidx.compose.ui.graphics.vector.ImageVector = when (category.lowercase(Locale.ROOT)) {
+    "food" -> Icons.Rounded.Restaurant
+    "travel" -> Icons.Rounded.DirectionsCar
+    "shopping" -> Icons.Rounded.ShoppingBag
+    "bills" -> Icons.Rounded.Receipt
+    "entertainment" -> Icons.Rounded.Movie
+    "health" -> Icons.Rounded.LocalHospital
+    "education" -> Icons.Rounded.School
+    "salary" -> Icons.Rounded.Work
+    else -> Icons.Rounded.Category
+}
+
+@Composable
+private fun ActivityScreen(
+    modifier: Modifier,
+    transactions: List<WalletTransaction>,
+    onEdit: (WalletTransaction) -> Unit,
+    onDelete: (WalletTransaction) -> Unit
+) {
+    val context = LocalContext.current
+    var query by remember { mutableStateOf("") }
+    var type by remember { mutableStateOf("All") }
+    var period by remember { mutableStateOf("This month") }
+    var category by remember { mutableStateOf("All") }
+    var method by remember { mutableStateOf("All") }
+    var chosenDate by remember { mutableStateOf<Long?>(null) }
+    val filtered = remember(transactions, query, type, period, category, method, chosenDate) {
+        transactions.filter { item ->
+            val textMatch = query.isBlank() || item.title.contains(query, true) || item.note.contains(query, true) || item.category.contains(query, true)
+            val typeMatch = type == "All" || item.type == type
+            val dateMatch = chosenDate?.let { sameCalendarDay(item.dateMillis, it) } ?: matchesPeriod(item.dateMillis, period)
+            val categoryMatch = category == "All" || item.category == category
+            val methodMatch = method == "All" || item.paymentMethod == method
+            textMatch && typeMatch && dateMatch && categoryMatch && methodMatch
+        }
+    }
+    val totalExpenses = filtered.filter { it.type == "Expense" }.sumOf { it.amountPaise }
+    val totalIncome = filtered.filter { it.type == "Income" }.sumOf { it.amountPaise }
+
+    LazyColumn(modifier = modifier.fillMaxWidth(), contentPadding = PaddingValues(bottom = 18.dp), verticalArrangement = Arrangement.spacedBy(10.dp)) {
+        item {
+            OutlinedTextField(
+                value = query,
+                onValueChange = { query = it },
+                modifier = Modifier.fillMaxWidth(),
+                placeholder = { Text("Search transactions") },
+                leadingIcon = { Icon(Icons.Rounded.Search, contentDescription = null) },
+                trailingIcon = if (query.isNotEmpty()) ({ IconButton(onClick = { query = "" }) { Icon(Icons.Rounded.Close, contentDescription = "Clear search") } }) else null,
+                singleLine = true,
+                shape = RoundedCornerShape(16.dp)
+            )
+        }
+        item {
+            Text("Transaction type", style = MaterialTheme.typography.labelLarge, color = MaterialTheme.colorScheme.onSurfaceVariant)
+            FilterRow(listOf("All", "Expense", "Income"), type) { type = it }
+        }
+        item {
+            Text("Time period", style = MaterialTheme.typography.labelLarge, color = MaterialTheme.colorScheme.onSurfaceVariant)
+            FilterRow(listOf("All time", "This month", "Last month"), period) { period = it; chosenDate = null }
+            Row(verticalAlignment = Alignment.CenterVertically) {
+                OutlinedButton(onClick = {
+                    val cal = Calendar.getInstance()
+                    DatePickerDialog(context, { _, year, month, day ->
+                        chosenDate = Calendar.getInstance().apply {
+                            set(year, month, day, 0, 0, 0)
+                            set(Calendar.MILLISECOND, 0)
+                        }.timeInMillis
+                    }, cal.get(Calendar.YEAR), cal.get(Calendar.MONTH), cal.get(Calendar.DAY_OF_MONTH)).show()
+                }) {
+                    Icon(Icons.Rounded.CalendarMonth, contentDescription = null, modifier = Modifier.size(17.dp))
+                    Text("  " + (chosenDate?.let { SimpleDateFormat("d MMM yyyy", Locale.getDefault()).format(Date(it)) } ?: "Choose date"))
+                }
+                if (chosenDate != null) TextButton(onClick = { chosenDate = null }) { Text("Clear date") }
+            }
+        }
+        item {
+            Text("Payment method", style = MaterialTheme.typography.labelLarge, color = MaterialTheme.colorScheme.onSurfaceVariant)
+            FilterRow(listOf("All", "UPI", "Cash"), method) { method = it }
+        }
+        item {
+            Text("Category", style = MaterialTheme.typography.labelLarge, color = MaterialTheme.colorScheme.onSurfaceVariant)
+            FilterRow(listOf("All") + transactions.map { it.category }.distinct().sorted(), category) { category = it }
+        }
+        item {
+            Surface(shape = RoundedCornerShape(17.dp), color = MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.65f)) {
+                Row(Modifier.fillMaxWidth().padding(14.dp), horizontalArrangement = Arrangement.SpaceBetween) {
+                    Column {
+                        Text(filtered.size.toString() + " transactions", style = MaterialTheme.typography.titleMedium)
+                        Text("Income " + formatRupees(totalIncome) + "  ·  Spent " + formatRupees(totalExpenses), style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
+                    }
+                    if (type != "Income") Text(formatRupees(totalExpenses), style = MaterialTheme.typography.titleMedium)
+                    else Text(formatRupees(totalIncome), style = MaterialTheme.typography.titleMedium, color = WalletColors.MintStrong)
+                }
+            }
+        }
+        if (filtered.isEmpty()) {
+            item { EmptyPanel("No matching transactions", "Try another search or clear one of the filters.", "Clear filters") {
+                query = ""; type = "All"; period = "All time"; category = "All"; method = "All"; chosenDate = null
+            } }
+        } else {
+            items(filtered, key = { it.id }) { item -> TransactionRow(item, onEdit, onDelete) }
+        }
+    }
+}
+
+@Composable
+private fun FilterRow(options: List<String>, selected: String, onSelected: (String) -> Unit) {
+    Row(
+        Modifier.fillMaxWidth().horizontalScroll(rememberScrollState()),
+        horizontalArrangement = Arrangement.spacedBy(7.dp)
+    ) {
+        options.forEach { option ->
+            FilterChip(
+                selected = selected == option,
+                onClick = { onSelected(option) },
+                label = { Text(option) },
+                shape = RoundedCornerShape(13.dp)
+            )
+        }
+    }
+}
+
+@Composable
+private fun BudgetScreen(
+    modifier: Modifier,
+    budgets: List<CategoryBudget>,
+    transactions: List<WalletTransaction>,
+    onSave: (String, String) -> Unit,
+    onRemove: (String) -> Unit
+) {
+    var monthOffset by remember { mutableIntStateOf(0) }
+    val range = remember(transactions, monthOffset) { monthRange(monthOffset = monthOffset) }
+    val spending = remember(transactions, range) { categoryExpenseTotals(transactions, range) }
+    val totalSpent = remember(transactions, range) { transactions.filter { it.type == "Expense" && it.dateMillis in range }.sumOf { it.amountPaise } }
+    val totalBudget = budgets.sumOf { it.limitPaise }
+    var editing by remember { mutableStateOf<CategoryBudget?>(null) }
+    var showEditor by remember { mutableStateOf(false) }
+    var deleting by remember { mutableStateOf<String?>(null) }
+
+    LazyColumn(modifier = modifier.fillMaxWidth(), contentPadding = PaddingValues(bottom = 18.dp), verticalArrangement = Arrangement.spacedBy(12.dp)) {
+        item {
+            Text("Make room for what matters.", style = MaterialTheme.typography.headlineMedium)
+            Text("Plan a limit. Track your progress.", style = MaterialTheme.typography.bodyMedium, color = MaterialTheme.colorScheme.onSurfaceVariant)
+        }
+        item {
+            Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
+                IconButton(onClick = { monthOffset -= 1 }) { Icon(Icons.Rounded.ChevronLeft, contentDescription = "Previous month") }
+                Text(monthTitle(monthOffset), style = MaterialTheme.typography.titleMedium, modifier = Modifier.weight(1f))
+                IconButton(onClick = { monthOffset += 1 }, enabled = monthOffset < 0) { Icon(Icons.Rounded.ChevronRight, contentDescription = "Next month") }
+            }
+        }
+        item {
+            Surface(shape = RoundedCornerShape(24.dp), color = MaterialTheme.colorScheme.surface, border = androidx.compose.foundation.BorderStroke(1.dp, MaterialTheme.colorScheme.outlineVariant)) {
+                Column(Modifier.fillMaxWidth().padding(18.dp)) {
+                    Text("MONTHLY SPENDING", style = MaterialTheme.typography.labelLarge, color = MaterialTheme.colorScheme.onSurfaceVariant, letterSpacing = 1.sp)
+                    Text(formatRupees(totalSpent), style = MaterialTheme.typography.displayMedium, modifier = Modifier.padding(top = 5.dp))
+                    Text(if (totalBudget > 0) "Across " + budgets.size + " category budgets" else "No monthly limits set yet", style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
+                    if (totalBudget > 0) {
+                        val ratio = (totalSpent.toDouble() / totalBudget.toDouble()).toFloat().coerceIn(0f, 1f)
+                        LinearProgressIndicator(progress = { ratio }, modifier = Modifier.fillMaxWidth().padding(top = 14.dp).height(7.dp).clip(CircleShape))
+                        Text(formatRupees((totalBudget - totalSpent).coerceAtLeast(0)) + " budget remaining", style = MaterialTheme.typography.bodySmall, modifier = Modifier.padding(top = 8.dp))
+                    }
+                }
+            }
+        }
+        item {
+            Row(verticalAlignment = Alignment.CenterVertically) {
+                Column(Modifier.weight(1f)) {
+                    Text("Category budgets", style = MaterialTheme.typography.titleLarge)
+                    Text("Progress updates from recorded expenses", style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
+                }
+                Button(onClick = { editing = null; showEditor = true }, shape = RoundedCornerShape(14.dp), contentPadding = PaddingValues(horizontal = 14.dp, vertical = 10.dp)) {
+                    Icon(Icons.Rounded.Add, contentDescription = null, modifier = Modifier.size(17.dp))
+                    Text("  Add")
+                }
+            }
+        }
+        if (budgets.isEmpty()) {
+            item { EmptyPanel("Start with one category", "Set a limit for food, travel, bills, or any category you use.", "Create a budget") { editing = null; showEditor = true } }
+        } else {
+            items(budgets, key = { it.category }) { budget ->
+                BudgetProgressCard(
+                    budget = budget,
+                    spent = spending[budget.category] ?: 0L,
+                    compact = false,
+                    onEdit = { editing = budget; showEditor = true },
+                    onDelete = { deleting = budget.category }
                 )
             }
         }
     }
-}
 
-@Composable
-private fun BalanceCard(balance: Long) {
-    Card(shape = RoundedCornerShape(28.dp), modifier = Modifier.fillMaxWidth().height(164.dp)) {
-        Box(Modifier.fillMaxSize().background(Brush.linearGradient(listOf(Color(0xFF20365D), Color(0xFF527ED0)))).padding(22.dp)) {
-            Column {
-                Text("TOTAL BALANCE", color = Color.White.copy(alpha = .75f), letterSpacing = 1.5.sp)
-                Text(formatRupees(balance), color = Color.White, style = MaterialTheme.typography.headlineLarge, fontWeight = FontWeight.Bold)
-                Spacer(Modifier.height(12.dp))
-                Text("Your money, clearly.", color = Color.White.copy(alpha = .82f))
-            }
-        }
+    if (showEditor) {
+        BudgetEditorDialog(
+            initial = editing,
+            onDismiss = { showEditor = false },
+            onSave = { category, amount -> onSave(category, amount); showEditor = false }
+        )
+    }
+    deleting?.let { category ->
+        AlertDialog(
+            onDismissRequest = { deleting = null },
+            title = { Text("Remove budget?") },
+            text = { Text("This removes the monthly limit for " + category + ". Your transactions remain unchanged.") },
+            confirmButton = { TextButton(onClick = { onRemove(category); deleting = null }) { Text("Remove", color = MaterialTheme.colorScheme.error) } },
+            dismissButton = { TextButton(onClick = { deleting = null }) { Text("Cancel") } }
+        )
     }
 }
 
 @Composable
-private fun MetricCard(label: String, amount: Long, modifier: Modifier, tint: Color) {
-    Card(modifier, shape = RoundedCornerShape(22.dp)) {
-        Column(Modifier.padding(15.dp)) {
-            Box(Modifier.size(9.dp).clip(CircleShape).background(tint))
-            Text(label, color = MaterialTheme.colorScheme.onSurfaceVariant, modifier = Modifier.padding(top = 8.dp))
-            Text(formatRupees(amount), fontWeight = FontWeight.Bold, style = MaterialTheme.typography.titleMedium)
-        }
-    }
-}
-
-@Composable
-private fun SectionTitle(text: String) {
-    Text(text, style = MaterialTheme.typography.titleLarge, fontWeight = FontWeight.Bold)
-}
-
-@Composable
-private fun TransactionList(
-    rows: List<WalletTransaction>,
-    onEdit: (WalletTransaction) -> Unit,
-    onDelete: (WalletTransaction) -> Unit,
-    modifier: Modifier = Modifier
+private fun BudgetProgressCard(
+    budget: CategoryBudget,
+    spent: Long,
+    compact: Boolean,
+    onEdit: () -> Unit,
+    onDelete: () -> Unit
 ) {
-    if (rows.isEmpty()) {
-        Box(modifier.fillMaxWidth().padding(28.dp), contentAlignment = Alignment.Center) {
-            Text("Nothing here yet. Tap Add to record a transaction.", color = MaterialTheme.colorScheme.onSurfaceVariant)
-        }
-    } else {
-        LazyColumn(modifier, verticalArrangement = Arrangement.spacedBy(8.dp)) {
-            items(rows, key = { it.id }) { item ->
-                var confirmDelete by remember(item.id) { mutableStateOf(false) }
-                Card(shape = RoundedCornerShape(19.dp), modifier = Modifier.fillMaxWidth().clickable { onEdit(item) }) {
-                    Row(Modifier.padding(horizontal = 12.dp, vertical = 10.dp), verticalAlignment = Alignment.CenterVertically) {
-                        Box(Modifier.size(40.dp).clip(CircleShape).background(MaterialTheme.colorScheme.primary.copy(alpha = .12f)), contentAlignment = Alignment.Center) {
-                            Icon(if (item.type == "Income") Icons.Rounded.ArrowDownward else Icons.Rounded.ArrowUpward, null, tint = MaterialTheme.colorScheme.primary)
-                        }
-                        Column(Modifier.weight(1f).padding(start = 11.dp)) {
-                            Text(item.title, fontWeight = FontWeight.SemiBold)
-                            Text("${item.category} · ${item.paymentMethod} · ${SimpleDateFormat("dd MMM", Locale.getDefault()).format(Date(item.dateMillis))}", style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
-                        }
-                        Column(horizontalAlignment = Alignment.End) {
-                            Text((if (item.type == "Income") "+" else "−") + formatRupees(item.amountPaise), fontWeight = FontWeight.Bold)
-                            Row {
-                                IconButton(onClick = { onEdit(item) }, modifier = Modifier.size(30.dp)) { Icon(Icons.Rounded.Edit, "Edit", modifier = Modifier.size(16.dp)) }
-                                IconButton(onClick = { confirmDelete = true }, modifier = Modifier.size(30.dp)) { Icon(Icons.Rounded.DeleteOutline, "Delete", modifier = Modifier.size(16.dp)) }
-                            }
-                        }
-                    }
+    val progress = budgetProgress(spent, budget.limitPaise)
+    Surface(
+        shape = RoundedCornerShape(19.dp),
+        color = MaterialTheme.colorScheme.surface,
+        border = androidx.compose.foundation.BorderStroke(1.dp, MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.7f))
+    ) {
+        Column(Modifier.fillMaxWidth().padding(15.dp)) {
+            Row(verticalAlignment = Alignment.CenterVertically) {
+                Box(Modifier.size(37.dp).clip(RoundedCornerShape(12.dp)).background(MaterialTheme.colorScheme.surfaceVariant), contentAlignment = Alignment.Center) {
+                    Icon(categoryIcon(budget.category), contentDescription = null, tint = MaterialTheme.colorScheme.primary)
                 }
-                if (confirmDelete) {
-                    AlertDialog(
-                        onDismissRequest = { confirmDelete = false },
-                        title = { Text("Delete transaction?") },
-                        text = { Text("This will permanently remove ${item.title} from this device.") },
-                        confirmButton = {
-                            TextButton(onClick = { onDelete(item); confirmDelete = false }) { Text("Delete", color = MaterialTheme.colorScheme.error) }
-                        },
-                        dismissButton = { TextButton(onClick = { confirmDelete = false }) { Text("Cancel") } }
-                    )
+                Column(Modifier.weight(1f).padding(start = 10.dp)) {
+                    Text(budget.category, style = MaterialTheme.typography.titleMedium)
+                    Text(formatRupees(spent) + " of " + formatRupees(budget.limitPaise), style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
+                }
+                if (!compact) {
+                    IconButton(onClick = onEdit) { Icon(Icons.Rounded.Edit, contentDescription = "Edit budget", tint = MaterialTheme.colorScheme.onSurfaceVariant) }
+                    IconButton(onClick = onDelete) { Icon(Icons.Rounded.DeleteOutline, contentDescription = "Remove budget", tint = MaterialTheme.colorScheme.onSurfaceVariant) }
                 }
             }
+            LinearProgressIndicator(
+                progress = { progress.fraction },
+                modifier = Modifier.fillMaxWidth().padding(top = 13.dp).height(7.dp).clip(CircleShape),
+                color = if (progress.isOverLimit) MaterialTheme.colorScheme.error else MaterialTheme.colorScheme.primary,
+                trackColor = MaterialTheme.colorScheme.surfaceVariant
+            )
+            Text(
+                when {
+                    progress.isOverLimit -> "Over budget by " + formatRupees(spent - budget.limitPaise)
+                    progress.isNearLimit -> "You have used at least 80% of this limit"
+                    else -> formatRupees(progress.remainingPaise) + " remaining"
+                },
+                style = MaterialTheme.typography.bodySmall,
+                color = if (progress.isOverLimit) MaterialTheme.colorScheme.error else MaterialTheme.colorScheme.onSurfaceVariant,
+                modifier = Modifier.padding(top = 8.dp)
+            )
         }
     }
 }
 
 @Composable
-private fun TransactionDialog(
-    initial: WalletTransaction?,
-    onDismiss: () -> Unit,
-    onSave: (WalletTransaction?, String, String, String, String, String, String) -> Unit
-) {
-    var title by remember(initial?.id) { mutableStateOf(initial?.title ?: "") }
-    var amount by remember(initial?.id) { mutableStateOf(initial?.amountPaise?.let { String.format(Locale.US, "%.2f", it / 100.0) } ?: "") }
-    var category by remember(initial?.id) { mutableStateOf(initial?.category ?: "Food") }
-    var type by remember(initial?.id) { mutableStateOf(initial?.type ?: "Expense") }
-    var method by remember(initial?.id) { mutableStateOf(initial?.paymentMethod ?: "UPI") }
-    var note by remember(initial?.id) { mutableStateOf(initial?.note ?: "") }
+private fun BudgetEditorDialog(initial: CategoryBudget?, onDismiss: () -> Unit, onSave: (String, String) -> Unit) {
+    var category by remember(initial?.category) { mutableStateOf(initial?.category ?: "Food") }
+    var amount by remember(initial?.limitPaise) { mutableStateOf(initial?.limitPaise?.let { String.format(Locale.US, "%.2f", it / 100.0) } ?: "") }
     AlertDialog(
         onDismissRequest = onDismiss,
-        title = { Text(if (initial == null) "New transaction" else "Edit transaction") },
+        title = { Text(if (initial == null) "Create category budget" else "Edit category budget") },
         text = {
-            Column(Modifier.heightIn(max = 460.dp).verticalScroll(rememberScrollState()), verticalArrangement = Arrangement.spacedBy(8.dp)) {
-                OutlinedTextField(title, { title = it }, label = { Text("Title") }, singleLine = true)
-                OutlinedTextField(amount, { amount = it }, label = { Text("Amount (₹)") }, singleLine = true)
-                Text("Category", style = MaterialTheme.typography.labelMedium)
-                Row(Modifier.horizontalScroll(rememberScrollState()), horizontalArrangement = Arrangement.spacedBy(6.dp)) {
-                    Categories.forEach { cat -> FilterChip(selected = category == cat, onClick = { category = cat }, label = { Text(cat) }) }
+            Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
+                OutlinedTextField(category, { category = it }, label = { Text("Category") }, singleLine = true)
+                Row(Modifier.fillMaxWidth().horizontalScroll(rememberScrollState()), horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+                    walletCategories.forEach { option -> FilterChip(selected = category == option, onClick = { category = option }, label = { Text(option) }) }
                 }
-                OutlinedTextField(category, { category = it }, label = { Text("Or enter a category") }, singleLine = true)
-                Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                    FilterChip(selected = type == "Expense", onClick = { type = "Expense" }, label = { Text("Expense") })
-                    FilterChip(selected = type == "Income", onClick = { type = "Income" }, label = { Text("Income") })
-                }
-                Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                    FilterChip(selected = method == "UPI", onClick = { method = "UPI" }, label = { Text("UPI") })
-                    FilterChip(selected = method == "Cash", onClick = { method = "Cash" }, label = { Text("Cash") })
-                }
-                OutlinedTextField(note, { note = it }, label = { Text("Note (optional)") }, singleLine = true)
+                OutlinedTextField(amount, { amount = it }, label = { Text("Monthly limit (₹)") }, keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Decimal), singleLine = true)
             }
         },
         confirmButton = {
-            Button(onClick = { onSave(initial, title, amount, category, type, method, note) }, enabled = title.isNotBlank() && amount.toPaiseOrNull() != null && category.isNotBlank()) { Text("Save") }
+            TextButton(onClick = { onSave(category.trim(), amount) }, enabled = category.isNotBlank() && amount.toPaiseOrNull() != null) { Text("Save budget") }
         },
         dismissButton = { TextButton(onClick = onDismiss) { Text("Cancel") } }
     )
 }
 
 @Composable
-private fun BudgetScreen(
-    budgets: List<CategoryBudget>,
-    transactions: List<WalletTransaction>,
-    onSave: (String, String) -> Unit,
-    onRemove: (String) -> Unit
-) {
-    var category by remember { mutableStateOf("Food") }
-    var amount by remember { mutableStateOf("") }
-    Column(Modifier.fillMaxSize()) {
-        Card(shape = RoundedCornerShape(24.dp), modifier = Modifier.fillMaxWidth()) {
-            Column(Modifier.padding(16.dp), verticalArrangement = Arrangement.spacedBy(9.dp)) {
-                Text("Monthly category limit", fontWeight = FontWeight.Bold)
-                OutlinedTextField(category, { category = it }, label = { Text("Category") }, singleLine = true)
-                OutlinedTextField(amount, { amount = it }, label = { Text("Limit (₹)") }, singleLine = true)
-                Button(onClick = { onSave(category, amount); amount = "" }, enabled = category.isNotBlank() && amount.toPaiseOrNull() != null, modifier = Modifier.fillMaxWidth()) { Text("Save budget") }
-            }
+private fun InsightsScreen(modifier: Modifier, transactions: List<WalletTransaction>) {
+    val range = monthRange()
+    val monthRows = remember(transactions) { transactions.filter { it.dateMillis in range } }
+    val month = remember(monthRows) { summarizeMoney(monthRows) }
+    val months = remember(transactions) { monthlyCashFlow(transactions, monthCount = 6) }
+    val categories = remember(transactions) { categoryExpenseTotals(transactions, range).toList() }
+    val maxCategory = (categories.maxOfOrNull { it.second } ?: 1L).coerceAtLeast(1L)
+    val chartExpenseColor = MaterialTheme.colorScheme.primary
+    Column(modifier.fillMaxWidth().verticalScroll(rememberScrollState()).padding(bottom = 18.dp), verticalArrangement = Arrangement.spacedBy(13.dp)) {
+        Column {
+            Text("Your money, in perspective.", style = MaterialTheme.typography.headlineMedium)
+            Text("Real insights from transactions you have recorded.", style = MaterialTheme.typography.bodyMedium, color = MaterialTheme.colorScheme.onSurfaceVariant)
         }
-        Text("This month's progress", style = MaterialTheme.typography.titleLarge, fontWeight = FontWeight.Bold, modifier = Modifier.padding(vertical = 14.dp))
-        if (budgets.isEmpty()) Text("Create a category budget to track your spending.", color = MaterialTheme.colorScheme.onSurfaceVariant)
-        LazyColumn(verticalArrangement = Arrangement.spacedBy(9.dp)) {
-            items(budgets, key = { it.category }) { budget ->
-                val spent = transactions.filter { it.type == "Expense" && it.category.equals(budget.category, true) && inMonth(it.dateMillis, 0) }.sumOf { it.amountPaise }
-                val ratio = (spent.toFloat() / budget.limitPaise.toFloat()).coerceIn(0f, 1f)
-                Card(shape = RoundedCornerShape(20.dp), modifier = Modifier.fillMaxWidth()) {
-                    Column(Modifier.padding(15.dp)) {
-                        Row(verticalAlignment = Alignment.CenterVertically) {
-                            Text(budget.category, Modifier.weight(1f), fontWeight = FontWeight.SemiBold)
-                            Text("${formatRupees(spent)} / ${formatRupees(budget.limitPaise)}", style = MaterialTheme.typography.bodySmall)
-                        }
-                        LinearProgressIndicator(progress = { ratio }, modifier = Modifier.fillMaxWidth().padding(vertical = 10.dp))
-                        val status = when { spent >= budget.limitPaise -> "Limit reached — spending alert"; spent >= budget.limitPaise * 8 / 10 -> "You have used 80% of this budget"; else -> "On track" }
-                        Text(status, color = if (spent >= budget.limitPaise) MaterialTheme.colorScheme.error else MaterialTheme.colorScheme.onSurfaceVariant, style = MaterialTheme.typography.bodySmall)
-                        TextButton(onClick = { onRemove(budget.category) }) { Text("Remove budget") }
+        Row(horizontalArrangement = Arrangement.spacedBy(10.dp)) {
+            MoneyMetric("Income", month.incomePaise, WalletColors.MintStrong, Modifier.weight(1f))
+            MoneyMetric("Expenses", month.expensePaise, WalletColors.Coral, Modifier.weight(1f))
+        }
+        Surface(shape = RoundedCornerShape(22.dp), color = MaterialTheme.colorScheme.surface, border = androidx.compose.foundation.BorderStroke(1.dp, MaterialTheme.colorScheme.outlineVariant)) {
+            Column(Modifier.fillMaxWidth().padding(17.dp)) {
+                Text("Cash flow", style = MaterialTheme.typography.titleLarge)
+                Text("Income and expenses · last six months", style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
+                Canvas(Modifier.fillMaxWidth().height(165.dp).padding(top = 14.dp)) {
+                    val maximum = (months.maxOfOrNull { maxOf(it.incomePaise, it.expensePaise) } ?: 0L).coerceAtLeast(1L).toDouble()
+                    val slot = size.width / months.size.coerceAtLeast(1)
+                    val barWidth = (slot * 0.23f).coerceAtLeast(4f)
+                    months.forEachIndexed { index, entry ->
+                        val incomeHeight = (entry.incomePaise / maximum * (size.height - 8f)).toFloat().coerceAtLeast(if (entry.incomePaise > 0) 3f else 0f)
+                        val expenseHeight = (entry.expensePaise / maximum * (size.height - 8f)).toFloat().coerceAtLeast(if (entry.expensePaise > 0) 3f else 0f)
+                        val center = index * slot + slot / 2f
+                        if (incomeHeight > 0) drawRoundRect(WalletColors.MintStrong, Offset(center - barWidth - 2f, size.height - incomeHeight), Size(barWidth, incomeHeight), CornerRadius(7f, 7f))
+                        if (expenseHeight > 0) drawRoundRect(chartExpenseColor, Offset(center + 2f, size.height - expenseHeight), Size(barWidth, expenseHeight), CornerRadius(7f, 7f))
                     }
                 }
+                Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween) {
+                    months.forEach { Text(it.label, style = MaterialTheme.typography.labelMedium, color = MaterialTheme.colorScheme.onSurfaceVariant) }
+                }
+                Row(Modifier.padding(top = 12.dp), horizontalArrangement = Arrangement.spacedBy(18.dp)) {
+                    LegendDot("Income", WalletColors.MintStrong)
+                    LegendDot("Expenses", MaterialTheme.colorScheme.primary)
+                }
+                HorizontalDivider(Modifier.padding(vertical = 13.dp), color = MaterialTheme.colorScheme.outlineVariant)
+                Row(verticalAlignment = Alignment.CenterVertically) {
+                    Text("This month's net", style = MaterialTheme.typography.bodyMedium, modifier = Modifier.weight(1f))
+                    Text(formatRupees(month.netPaise), style = MaterialTheme.typography.titleLarge, color = if (month.netPaise >= 0) WalletColors.MintStrong else MaterialTheme.colorScheme.error)
+                }
+            }
+        }
+        Surface(shape = RoundedCornerShape(22.dp), color = MaterialTheme.colorScheme.surface, border = androidx.compose.foundation.BorderStroke(1.dp, MaterialTheme.colorScheme.outlineVariant)) {
+            Column(Modifier.fillMaxWidth().padding(17.dp)) {
+                Text("Where it goes", style = MaterialTheme.typography.titleLarge)
+                Text("Expense categories this month", style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
+                if (categories.isEmpty()) {
+                    Text("No expenses recorded this month.", style = MaterialTheme.typography.bodyMedium, color = MaterialTheme.colorScheme.onSurfaceVariant, modifier = Modifier.padding(top = 16.dp))
+                } else categories.forEach { (name, amount) ->
+                    Column(Modifier.padding(top = 14.dp)) {
+                        Row(verticalAlignment = Alignment.CenterVertically) {
+                            Text(name, style = MaterialTheme.typography.bodyMedium, modifier = Modifier.weight(1f))
+                            Text(formatRupees(amount), style = MaterialTheme.typography.labelLarge)
+                        }
+                        LinearProgressIndicator(
+                            progress = { amount.toFloat() / maxCategory.toFloat() },
+                            modifier = Modifier.fillMaxWidth().padding(top = 7.dp).height(6.dp).clip(CircleShape)
+                        )
+                    }
+                }
+            }
+        }
+        Surface(shape = RoundedCornerShape(22.dp), color = MaterialTheme.colorScheme.surface, border = androidx.compose.foundation.BorderStroke(1.dp, MaterialTheme.colorScheme.outlineVariant)) {
+            Column(Modifier.fillMaxWidth().padding(17.dp)) {
+                Text("Payment mix", style = MaterialTheme.typography.titleLarge)
+                Text("Expense totals by method this month", style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
+                PaymentSplit("UPI", month.upiExpensePaise, month.expensePaise)
+                PaymentSplit("Cash", month.cashExpensePaise, month.expensePaise)
             }
         }
     }
 }
 
 @Composable
-private fun InsightsScreen(transactions: List<WalletTransaction>) {
-    val monthIncome = transactions.filter { it.type == "Income" && inMonth(it.dateMillis, 0) }.sumOf { it.amountPaise }
-    val monthExpense = transactions.filter { it.type == "Expense" && inMonth(it.dateMillis, 0) }.sumOf { it.amountPaise }
-    val months = remember(transactions) {
-        (5 downTo 0).map { monthOffset ->
-            val cal = Calendar.getInstance().apply {
-                add(Calendar.MONTH, -monthOffset)
-                set(Calendar.DAY_OF_MONTH, 1); set(Calendar.HOUR_OF_DAY, 0)
-                set(Calendar.MINUTE, 0); set(Calendar.SECOND, 0); set(Calendar.MILLISECOND, 0)
-            }
-            val start = cal.timeInMillis
-            cal.add(Calendar.MONTH, 1)
-            val end = cal.timeInMillis - 1
-            val rows = transactions.filter { it.dateMillis in start..end }
-            val income = rows.filter { it.type == "Income" }.sumOf { it.amountPaise }
-            val expense = rows.filter { it.type == "Expense" }.sumOf { it.amountPaise }
-            Triple(SimpleDateFormat("MMM", Locale.getDefault()).format(Date(start)), income, expense)
+private fun PaymentSplit(label: String, amount: Long, total: Long) {
+    val fraction = if (total > 0) (amount.toDouble() / total).toFloat() else 0f
+    Column(Modifier.padding(top = 13.dp)) {
+        Row(verticalAlignment = Alignment.CenterVertically) {
+            Text(label, style = MaterialTheme.typography.bodyMedium, modifier = Modifier.weight(1f))
+            Text(formatRupees(amount) + "  ·  " + (fraction * 100).toInt() + "%", style = MaterialTheme.typography.labelLarge)
         }
+        LinearProgressIndicator(progress = { fraction }, modifier = Modifier.fillMaxWidth().padding(top = 7.dp).height(6.dp).clip(CircleShape))
     }
-    val categoryTotals = transactions.filter { it.type == "Expense" && inMonth(it.dateMillis, 0) }
-        .groupBy { it.category }.mapValues { it.value.sumOf { t -> t.amountPaise } }
-        .toList().sortedByDescending { it.second }
-    Column(Modifier.fillMaxSize().verticalScroll(rememberScrollState()), verticalArrangement = Arrangement.spacedBy(12.dp)) {
-        Row(horizontalArrangement = Arrangement.spacedBy(10.dp)) {
-            MetricCard("Month income", monthIncome, Modifier.weight(1f), WalletMint)
-            MetricCard("Month expenses", monthExpense, Modifier.weight(1f), WalletCoral)
-        }
-        Card(shape = RoundedCornerShape(24.dp), modifier = Modifier.fillMaxWidth()) {
-            Column(Modifier.padding(17.dp)) {
-                Text("Monthly cash flow", style = MaterialTheme.typography.titleLarge, fontWeight = FontWeight.Bold)
-                Text("Income and expenses · last 6 months", color = MaterialTheme.colorScheme.onSurfaceVariant, style = MaterialTheme.typography.bodySmall)
-                Canvas(Modifier.fillMaxWidth().height(150.dp).padding(top = 12.dp)) {
-                    val maxValue = (months.maxOfOrNull { maxOf(it.second, it.third) } ?: 0L).coerceAtLeast(1L).toFloat()
-                    val slot = size.width / months.size
-                    val barWidth = slot * .22f
-                    months.forEachIndexed { index, month ->
-                        val incomeHeight = (month.second / maxValue) * (size.height - 8f)
-                        val expenseHeight = (month.third / maxValue) * (size.height - 8f)
-                        val groupStart = index * slot + slot / 2f
-                        drawRoundRect(
-                            color = WalletMint,
-                            topLeft = Offset(groupStart - barWidth - 2f, size.height - incomeHeight),
-                            size = Size(barWidth, incomeHeight.coerceAtLeast(3f)),
-                            cornerRadius = CornerRadius(8f, 8f)
-                        )
-                        drawRoundRect(
-                            color = WalletBlue,
-                            topLeft = Offset(groupStart + 2f, size.height - expenseHeight),
-                            size = Size(barWidth, expenseHeight.coerceAtLeast(3f)),
-                            cornerRadius = CornerRadius(8f, 8f)
-                        )
-                    }
-                }
-                Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween) {
-                    months.forEach { Text(it.first, style = MaterialTheme.typography.labelSmall, color = MaterialTheme.colorScheme.onSurfaceVariant) }
-                }
-                Row(horizontalArrangement = Arrangement.spacedBy(16.dp), modifier = Modifier.padding(top = 10.dp)) {
-                    Row(verticalAlignment = Alignment.CenterVertically) { Box(Modifier.size(8.dp).clip(CircleShape).background(WalletMint)); Text(" Income", style = MaterialTheme.typography.labelSmall) }
-                    Row(verticalAlignment = Alignment.CenterVertically) { Box(Modifier.size(8.dp).clip(CircleShape).background(WalletBlue)); Text(" Expenses", style = MaterialTheme.typography.labelSmall) }
-                }
-                Text("Monthly net: ${formatRupees(monthIncome - monthExpense)}", fontWeight = FontWeight.SemiBold, modifier = Modifier.padding(top = 12.dp))
-            }
-        }
-        Card(shape = RoundedCornerShape(24.dp), modifier = Modifier.fillMaxWidth()) {
-            Column(Modifier.padding(17.dp)) {
-                Text("This month's categories", style = MaterialTheme.typography.titleLarge, fontWeight = FontWeight.Bold)
-                if (categoryTotals.isEmpty()) Text("No expenses recorded this month.", modifier = Modifier.padding(top = 10.dp), color = MaterialTheme.colorScheme.onSurfaceVariant)
-                categoryTotals.forEach { (name, value) ->
-                    val max = (categoryTotals.maxOfOrNull { it.second } ?: 1L).coerceAtLeast(1L)
-                    Row(Modifier.fillMaxWidth().padding(top = 12.dp), verticalAlignment = Alignment.CenterVertically) {
-                        Text(name, Modifier.width(105.dp), style = MaterialTheme.typography.bodyMedium)
-                        LinearProgressIndicator(progress = { value.toFloat() / max }, modifier = Modifier.weight(1f).height(8.dp))
-                        Text(formatRupees(value), Modifier.padding(start = 8.dp), style = MaterialTheme.typography.labelSmall)
-                    }
-                }
-            }
-        }
+}
+
+@Composable
+private fun LegendDot(label: String, color: Color) {
+    Row(verticalAlignment = Alignment.CenterVertically) {
+        Box(Modifier.size(8.dp).clip(CircleShape).background(color))
+        Text("  " + label, style = MaterialTheme.typography.labelMedium, color = MaterialTheme.colorScheme.onSurfaceVariant)
     }
 }
 
 @Composable
 private fun SettingsScreen(
-    dark: Boolean,
-    onDarkChange: (Boolean) -> Unit,
+    modifier: Modifier,
+    themeMode: String,
+    onThemeChange: (String) -> Unit,
     onBackup: () -> Unit,
     onRestore: () -> Unit,
     onCsv: () -> Unit
 ) {
-    Column(Modifier.fillMaxSize().verticalScroll(rememberScrollState()), verticalArrangement = Arrangement.spacedBy(12.dp)) {
-        Card(shape = RoundedCornerShape(22.dp), modifier = Modifier.fillMaxWidth()) {
-            Row(Modifier.padding(17.dp), verticalAlignment = Alignment.CenterVertically) {
-                Column(Modifier.weight(1f)) {
-                    Text("Dark appearance", fontWeight = FontWeight.SemiBold)
-                    Text("Choose a comfortable theme", style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
+    Column(modifier.fillMaxWidth().verticalScroll(rememberScrollState()).padding(bottom = 18.dp), verticalArrangement = Arrangement.spacedBy(13.dp)) {
+        Column {
+            Text("Make Wallet feel like yours.", style = MaterialTheme.typography.headlineMedium)
+            Text("Your preferences are saved on this device.", style = MaterialTheme.typography.bodyMedium, color = MaterialTheme.colorScheme.onSurfaceVariant)
+        }
+        SettingsGroup("Appearance", Icons.Rounded.Palette) {
+            Text("Theme", style = MaterialTheme.typography.titleMedium)
+            Text("Choose how Wallet looks throughout the day.", style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
+            Row(Modifier.fillMaxWidth().horizontalScroll(rememberScrollState()), horizontalArrangement = Arrangement.spacedBy(7.dp)) {
+                listOf("system" to "System", "light" to "Light", "dark" to "Dark").forEach { (value, label) ->
+                    FilterChip(selected = themeMode == value, onClick = { onThemeChange(value) }, label = { Text(label) })
                 }
-                Switch(checked = dark, onCheckedChange = onDarkChange)
             }
         }
-        Card(shape = RoundedCornerShape(22.dp), modifier = Modifier.fillMaxWidth()) {
-            Column(Modifier.padding(17.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
-                Text("Your data", style = MaterialTheme.typography.titleLarge, fontWeight = FontWeight.Bold)
-                Text("Wallet stores transactions locally on this device. Back up your data before moving to another phone.", style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
-                OutlinedButton(onClick = onBackup, modifier = Modifier.fillMaxWidth()) { Icon(Icons.Rounded.Backup, null); Spacer(Modifier.width(8.dp)); Text("Export JSON backup") }
-                OutlinedButton(onClick = onRestore, modifier = Modifier.fillMaxWidth()) { Icon(Icons.Rounded.Restore, null); Spacer(Modifier.width(8.dp)); Text("Restore JSON backup") }
-                OutlinedButton(onClick = onCsv, modifier = Modifier.fillMaxWidth()) { Icon(Icons.Rounded.FileDownload, null); Spacer(Modifier.width(8.dp)); Text("Export transactions as CSV") }
+        SettingsGroup("Your data", Icons.Rounded.FolderOpen) {
+            Text("Keep a copy of your records or move them to another device.", style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
+            OutlinedButton(onClick = onBackup, modifier = Modifier.fillMaxWidth(), shape = RoundedCornerShape(14.dp)) {
+                Icon(Icons.Rounded.Backup, contentDescription = null)
+                Text("  Export JSON backup")
+            }
+            OutlinedButton(onClick = onRestore, modifier = Modifier.fillMaxWidth(), shape = RoundedCornerShape(14.dp)) {
+                Icon(Icons.Rounded.Restore, contentDescription = null)
+                Text("  Restore from JSON")
+            }
+            OutlinedButton(onClick = onCsv, modifier = Modifier.fillMaxWidth(), shape = RoundedCornerShape(14.dp)) {
+                Icon(Icons.Rounded.FileDownload, contentDescription = null)
+                Text("  Export transactions as CSV")
             }
         }
-        Card(shape = RoundedCornerShape(22.dp), modifier = Modifier.fillMaxWidth()) {
-            Column(Modifier.padding(17.dp)) {
-                Text("Privacy by design", fontWeight = FontWeight.SemiBold)
-                Text("No bank linking, payment processing, transfers, cloud account, ads, subscriptions, or Pro features.", color = MaterialTheme.colorScheme.onSurfaceVariant, style = MaterialTheme.typography.bodySmall)
-            }
+        SettingsGroup("Privacy", Icons.Rounded.Shield) {
+            Text("Local by design", style = MaterialTheme.typography.titleMedium)
+            Text("Your transactions and budgets stay in the local Room database on this device. Wallet does not connect to banks, move money, scan SMS, or use an online account.", style = MaterialTheme.typography.bodyMedium, color = MaterialTheme.colorScheme.onSurfaceVariant)
+        }
+        SettingsGroup("About Wallet", Icons.Rounded.Info) {
+            SettingLine("Version", "1.0.0")
+            SettingLine("Currency", "Indian Rupee · INR")
+            SettingLine("Payment methods", "UPI and Cash")
+            SettingLine("Storage", "On-device database")
         }
     }
 }
 
 @Composable
-private fun ProfileScreen(count: Int, income: Long, expenses: Long) {
-    Column(verticalArrangement = Arrangement.spacedBy(12.dp)) {
-        Card(shape = RoundedCornerShape(24.dp), modifier = Modifier.fillMaxWidth()) {
-            Column(Modifier.padding(20.dp)) {
-                Icon(Icons.Rounded.AccountCircle, null, tint = WalletBlue, modifier = Modifier.size(48.dp))
-                Text("Your Wallet", style = MaterialTheme.typography.titleLarge, fontWeight = FontWeight.Bold)
-                Text("Personal, local-first expense tracking", color = MaterialTheme.colorScheme.onSurfaceVariant)
-                Divider(Modifier.padding(vertical = 12.dp))
-                Text("Transactions recorded: $count")
-                Text("Income recorded: ${formatRupees(income)}")
-                Text("Expenses recorded: ${formatRupees(expenses)}")
+private fun SettingsGroup(title: String, icon: androidx.compose.ui.graphics.vector.ImageVector, content: @Composable ColumnScope.() -> Unit) {
+    Surface(
+        shape = RoundedCornerShape(21.dp),
+        color = MaterialTheme.colorScheme.surface,
+        border = androidx.compose.foundation.BorderStroke(1.dp, MaterialTheme.colorScheme.outlineVariant)
+    ) {
+        Column(Modifier.fillMaxWidth().padding(17.dp), verticalArrangement = Arrangement.spacedBy(10.dp)) {
+            Row(verticalAlignment = Alignment.CenterVertically) {
+                Icon(icon, contentDescription = null, tint = MaterialTheme.colorScheme.primary, modifier = Modifier.size(19.dp))
+                Text(title, style = MaterialTheme.typography.titleLarge, modifier = Modifier.padding(start = 9.dp))
+            }
+            content()
+        }
+    }
+}
+
+@Composable
+private fun SettingLine(label: String, value: String) {
+    Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween) {
+        Text(label, style = MaterialTheme.typography.bodyMedium, color = MaterialTheme.colorScheme.onSurfaceVariant)
+        Text(value, style = MaterialTheme.typography.labelLarge)
+    }
+}
+
+@Composable
+private fun ProfileScreen(modifier: Modifier, overview: com.wallet.expensetracker.data.MoneyOverview) {
+    Column(modifier.fillMaxWidth().verticalScroll(rememberScrollState()).padding(bottom = 18.dp), verticalArrangement = Arrangement.spacedBy(14.dp)) {
+        Surface(
+            shape = RoundedCornerShape(26.dp),
+            color = MaterialTheme.colorScheme.surface,
+            border = androidx.compose.foundation.BorderStroke(1.dp, MaterialTheme.colorScheme.outlineVariant)
+        ) {
+            Column(Modifier.fillMaxWidth().padding(21.dp)) {
+                Image(painterResource(R.drawable.ic_wallet_mark), contentDescription = "Wallet brand", modifier = Modifier.size(58.dp))
+                Text("Your Wallet", style = MaterialTheme.typography.headlineMedium, modifier = Modifier.padding(top = 13.dp))
+                Text("Personal money tracking, kept on this device.", style = MaterialTheme.typography.bodyMedium, color = MaterialTheme.colorScheme.onSurfaceVariant)
+                HorizontalDivider(Modifier.padding(vertical = 15.dp), color = MaterialTheme.colorScheme.outlineVariant)
+                SettingLine("Transactions recorded", overview.transactionCount.toString())
+                SettingLine("Total income recorded", formatRupees(overview.incomePaise))
+                SettingLine("Total expenses recorded", formatRupees(overview.expensePaise))
             }
         }
-        Text("No sign-in or cloud account is configured. Your records remain in the app's local database.", color = MaterialTheme.colorScheme.onSurfaceVariant)
+        Surface(shape = RoundedCornerShape(21.dp), color = MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.7f)) {
+            Column(Modifier.padding(17.dp)) {
+                Row(verticalAlignment = Alignment.CenterVertically) {
+                    Icon(Icons.Rounded.Lock, contentDescription = null, tint = MaterialTheme.colorScheme.primary)
+                    Text("No account required", style = MaterialTheme.typography.titleMedium, modifier = Modifier.padding(start = 9.dp))
+                }
+                Text("This version does not have an online account or authentication server. There is no email sign-in, password recovery, or cloud sync. Your saved financial records remain in the local database.", style = MaterialTheme.typography.bodyMedium, color = MaterialTheme.colorScheme.onSurfaceVariant, modifier = Modifier.padding(top = 8.dp))
+            }
+        }
     }
+}
+
+@OptIn(ExperimentalMaterial3Api::class)
+@Composable
+private fun TransactionSheet(
+    initial: WalletTransaction?,
+    initialType: String,
+    onDismiss: () -> Unit,
+    onSave: (WalletTransaction?, String, String, String, String, String, String, Long) -> Unit
+) {
+    var title by remember(initial?.id) { mutableStateOf(initial?.title ?: "") }
+    var amount by remember(initial?.id) { mutableStateOf(initial?.amountPaise?.let { String.format(Locale.US, "%.2f", it / 100.0) } ?: "") }
+    var category by remember(initial?.id) { mutableStateOf(initial?.category ?: "Food") }
+    var type by remember(initial?.id) { mutableStateOf(initial?.type ?: initialType) }
+    var method by remember(initial?.id) { mutableStateOf(initial?.paymentMethod ?: "UPI") }
+    var note by remember(initial?.id) { mutableStateOf(initial?.note ?: "") }
+    var dateMillis by remember(initial?.id) { mutableLongStateOf(initial?.dateMillis ?: System.currentTimeMillis()) }
+    val context = LocalContext.current
+    val sheetState = rememberModalBottomSheetState(skipPartiallyExpanded = true)
+
+    ModalBottomSheet(
+        onDismissRequest = onDismiss,
+        sheetState = sheetState,
+        containerColor = MaterialTheme.colorScheme.surface,
+        dragHandle = { BottomSheetDefaults.DragHandle(color = MaterialTheme.colorScheme.outline) }
+    ) {
+        Column(
+            Modifier.fillMaxWidth().imePadding().navigationBarsPadding()
+                .verticalScroll(rememberScrollState()).padding(horizontal = 22.dp).padding(bottom = 24.dp),
+            verticalArrangement = Arrangement.spacedBy(12.dp)
+        ) {
+            Column {
+                Text(if (initial == null) "New transaction" else "Edit transaction", style = MaterialTheme.typography.headlineMedium)
+                Text("Record it once. Wallet keeps the numbers in sync.", style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
+            }
+            Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                FilterChip(selected = type == "Expense", onClick = { type = "Expense" }, label = { Text("Expense") }, modifier = Modifier.weight(1f))
+                FilterChip(selected = type == "Income", onClick = { type = "Income" }, label = { Text("Income") }, modifier = Modifier.weight(1f))
+            }
+            Column {
+                Text("AMOUNT", style = MaterialTheme.typography.labelLarge, color = MaterialTheme.colorScheme.onSurfaceVariant, letterSpacing = 1.sp)
+                OutlinedTextField(
+                    value = amount,
+                    onValueChange = { amount = it.filter { char -> char.isDigit() || char == '.' }.take(14) },
+                    modifier = Modifier.fillMaxWidth(),
+                    prefix = { Text("₹", style = MaterialTheme.typography.headlineMedium) },
+                    placeholder = { Text("0.00") },
+                    textStyle = MaterialTheme.typography.headlineMedium,
+                    keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Decimal),
+                    singleLine = true,
+                    shape = RoundedCornerShape(17.dp)
+                )
+                if (amount.isNotBlank() && amount.toPaiseOrNull() == null) {
+                    Text("Enter a positive amount with up to two decimal places.", color = MaterialTheme.colorScheme.error, style = MaterialTheme.typography.bodySmall)
+                }
+            }
+            OutlinedTextField(
+                value = title,
+                onValueChange = { title = it.take(200) },
+                modifier = Modifier.fillMaxWidth(),
+                label = { Text("What was it for?") },
+                placeholder = { Text(if (type == "Expense") "e.g. Lunch" else "e.g. Monthly salary") },
+                singleLine = true,
+                shape = RoundedCornerShape(15.dp)
+            )
+            Column {
+                Text("CATEGORY", style = MaterialTheme.typography.labelLarge, color = MaterialTheme.colorScheme.onSurfaceVariant, letterSpacing = 0.8.sp)
+                Row(Modifier.fillMaxWidth().horizontalScroll(rememberScrollState()), horizontalArrangement = Arrangement.spacedBy(7.dp)) {
+                    walletCategories.forEach { option ->
+                        FilterChip(selected = category == option, onClick = { category = option }, label = { Text(option) })
+                    }
+                }
+                OutlinedTextField(category, { category = it.take(80) }, modifier = Modifier.fillMaxWidth(), label = { Text("Or enter a category") }, singleLine = true, shape = RoundedCornerShape(15.dp))
+            }
+            Column {
+                Text("PAYMENT METHOD", style = MaterialTheme.typography.labelLarge, color = MaterialTheme.colorScheme.onSurfaceVariant, letterSpacing = 0.8.sp)
+                Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                    FilterChip(selected = method == "UPI", onClick = { method = "UPI" }, label = { Icon(Icons.Rounded.QrCode, contentDescription = null, modifier = Modifier.size(16.dp)); Text("  UPI") })
+                    FilterChip(selected = method == "Cash", onClick = { method = "Cash" }, label = { Icon(Icons.Rounded.Payments, contentDescription = null, modifier = Modifier.size(16.dp)); Text("  Cash") })
+                }
+            }
+            OutlinedButton(
+                onClick = {
+                    val cal = Calendar.getInstance().apply { timeInMillis = dateMillis }
+                    DatePickerDialog(context, { _, year, month, day ->
+                        dateMillis = Calendar.getInstance().apply {
+                            timeInMillis = dateMillis
+                            set(Calendar.DAY_OF_MONTH, 1)
+                            set(Calendar.YEAR, year)
+                            set(Calendar.MONTH, month)
+                            set(Calendar.DAY_OF_MONTH, day)
+                        }.timeInMillis
+                    }, cal.get(Calendar.YEAR), cal.get(Calendar.MONTH), cal.get(Calendar.DAY_OF_MONTH)).show()
+                },
+                modifier = Modifier.fillMaxWidth(),
+                shape = RoundedCornerShape(15.dp)
+            ) {
+                Icon(Icons.Rounded.CalendarMonth, contentDescription = null)
+                Text("  " + SimpleDateFormat("EEEE, d MMM yyyy", Locale.getDefault()).format(Date(dateMillis)))
+            }
+            OutlinedTextField(note, { note = it.take(500) }, modifier = Modifier.fillMaxWidth(), label = { Text("Note (optional)") }, singleLine = true, shape = RoundedCornerShape(15.dp))
+            Button(
+                onClick = { onSave(initial, title.trim(), amount, category.trim(), type, method, note.trim(), dateMillis) },
+                enabled = title.isNotBlank() && amount.toPaiseOrNull() != null && category.isNotBlank(),
+                modifier = Modifier.fillMaxWidth().height(52.dp),
+                shape = RoundedCornerShape(16.dp)
+            ) { Text(if (initial == null) "Save transaction" else "Update transaction") }
+            TextButton(onClick = onDismiss, modifier = Modifier.fillMaxWidth()) { Text("Cancel") }
+        }
+    }
+}
+
+@Composable
+private fun EmptyPanel(title: String, message: String, action: String, onAction: () -> Unit) {
+    Surface(
+        modifier = Modifier.fillMaxWidth(),
+        shape = RoundedCornerShape(21.dp),
+        color = MaterialTheme.colorScheme.surface,
+        border = androidx.compose.foundation.BorderStroke(1.dp, MaterialTheme.colorScheme.outlineVariant)
+    ) {
+        Column(Modifier.fillMaxWidth().padding(19.dp), horizontalAlignment = Alignment.Start) {
+            Box(Modifier.size(40.dp).clip(RoundedCornerShape(13.dp)).background(MaterialTheme.colorScheme.surfaceVariant), contentAlignment = Alignment.Center) {
+                Icon(Icons.Rounded.AutoAwesome, contentDescription = null, tint = MaterialTheme.colorScheme.primary)
+            }
+            Text(title, style = MaterialTheme.typography.titleMedium, modifier = Modifier.padding(top = 11.dp))
+            Text(message, style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant, modifier = Modifier.padding(top = 4.dp))
+            TextButton(onClick = onAction, contentPadding = PaddingValues(start = 0.dp, top = 7.dp, end = 8.dp, bottom = 0.dp)) { Text(action) }
+        }
+    }
+}
+
+private fun monthTitle(offset: Int): String {
+    val calendar = Calendar.getInstance().apply {
+        set(Calendar.DAY_OF_MONTH, 1)
+        add(Calendar.MONTH, offset)
+    }
+    return SimpleDateFormat("MMMM yyyy", Locale.getDefault()).format(calendar.time)
 }
 
 private fun sameCalendarDay(first: Long, second: Long): Boolean {
@@ -556,16 +1248,9 @@ private fun sameCalendarDay(first: Long, second: Long): Boolean {
 }
 
 private fun matchesPeriod(time: Long, period: String): Boolean = when (period) {
-    "This month" -> inMonth(time, 0)
-    "Last month" -> inMonth(time, -1)
+    "This month" -> isInMonth(time, 0)
+    "Last month" -> isInMonth(time, -1)
     else -> true
-}
-
-private fun inMonth(time: Long, offset: Int): Boolean {
-    val target = Calendar.getInstance().apply { add(Calendar.MONTH, offset) }
-    val start = (target.clone() as Calendar).apply { set(Calendar.DAY_OF_MONTH, 1); set(Calendar.HOUR_OF_DAY, 0); set(Calendar.MINUTE, 0); set(Calendar.SECOND, 0); set(Calendar.MILLISECOND, 0) }.timeInMillis
-    val end = (target.clone() as Calendar).apply { set(Calendar.DAY_OF_MONTH, getActualMaximum(Calendar.DAY_OF_MONTH)); set(Calendar.HOUR_OF_DAY, 23); set(Calendar.MINUTE, 59); set(Calendar.SECOND, 59); set(Calendar.MILLISECOND, 999) }.timeInMillis
-    return time in start..end
 }
 
 private fun transactionsToCsv(items: List<WalletTransaction>): String {
@@ -573,7 +1258,8 @@ private fun transactionsToCsv(items: List<WalletTransaction>): String {
     return buildString {
         appendLine("id,title,amount_inr,category,type,payment_method,date_millis,note")
         items.forEach { item ->
-            appendLine(listOf(item.id.toString(), cell(item.title), String.format(Locale.US, "%.2f", item.amountPaise / 100.0), cell(item.category), cell(item.type), cell(item.paymentMethod), item.dateMillis.toString(), cell(item.note)).joinToString(","))
+            val rupees = java.math.BigDecimal.valueOf(item.amountPaise, 2).toPlainString()
+            appendLine(listOf(item.id.toString(), cell(item.title), rupees, cell(item.category), cell(item.type), cell(item.paymentMethod), item.dateMillis.toString(), cell(item.note)).joinToString(","))
         }
     }
 }
@@ -582,9 +1268,16 @@ private fun createBackup(items: List<WalletTransaction>, budgets: List<CategoryB
     val root = JSONObject().put("format", "wallet-backup").put("version", 1)
     val txArray = JSONArray()
     items.forEach { item ->
-        txArray.put(JSONObject().put("id", item.id).put("title", item.title).put("amountPaise", item.amountPaise)
-            .put("category", item.category).put("type", item.type).put("paymentMethod", item.paymentMethod)
-            .put("dateMillis", item.dateMillis).put("note", item.note).put("updatedAtMillis", item.updatedAtMillis))
+        txArray.put(JSONObject()
+            .put("id", item.id)
+            .put("title", item.title)
+            .put("amountPaise", item.amountPaise)
+            .put("category", item.category)
+            .put("type", item.type)
+            .put("paymentMethod", item.paymentMethod)
+            .put("dateMillis", item.dateMillis)
+            .put("note", item.note)
+            .put("updatedAtMillis", item.updatedAtMillis))
     }
     val budgetArray = JSONArray()
     budgets.forEach { budget -> budgetArray.put(JSONObject().put("category", budget.category).put("limitPaise", budget.limitPaise)) }
@@ -597,6 +1290,7 @@ private fun parseBackup(json: String): Pair<List<WalletTransaction>, List<Catego
     require(root.optString("format") == "wallet-backup") { "Not a Wallet backup" }
     require(root.optInt("version") == 1) { "Unsupported backup version" }
     val txArray = root.getJSONArray("transactions")
+    require(txArray.length() <= 100_000) { "Backup contains too many transactions" }
     val transactions = (0 until txArray.length()).map { index ->
         val item = txArray.getJSONObject(index)
         WalletTransaction(
@@ -606,12 +1300,13 @@ private fun parseBackup(json: String): Pair<List<WalletTransaction>, List<Catego
             category = item.getString("category"),
             type = item.getString("type"),
             paymentMethod = item.getString("paymentMethod"),
-            dateMillis = item.optLong("dateMillis", System.currentTimeMillis()),
+            dateMillis = item.optLong("dateMillis", 0),
             note = item.optString("note", ""),
             updatedAtMillis = item.optLong("updatedAtMillis", 0)
         )
     }
     val budgetArray = root.optJSONArray("budgets") ?: JSONArray()
+    require(budgetArray.length() <= 1_000) { "Backup contains too many budgets" }
     val budgets = (0 until budgetArray.length()).map { index ->
         val item = budgetArray.getJSONObject(index)
         CategoryBudget(item.getString("category"), item.getLong("limitPaise"))

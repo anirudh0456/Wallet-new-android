@@ -1,0 +1,6 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <color name="wallet_icon_background">#103B31</color>
+    <color name="wallet_splash_background">#103B31</color>
+    <color name="wallet_system_background">#F4F6F4</color>
+</resources>

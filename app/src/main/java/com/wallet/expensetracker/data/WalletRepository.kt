@@ -15,10 +15,25 @@ class WalletRepository(private val database: WalletDatabase) {
     suspend fun deleteBudget(category: String) = dao.deleteBudget(category)
 
     suspend fun restore(items: List<WalletTransaction>, limits: List<CategoryBudget>) {
-        require(items.all { it.amountPaise > 0 && it.category.isNotBlank() && it.title.isNotBlank() })
-        require(items.all { it.type == "Expense" || it.type == "Income" })
-        require(items.all { it.paymentMethod == "UPI" || it.paymentMethod == "Cash" })
-        require(limits.all { it.limitPaise > 0 && it.category.isNotBlank() })
+        require(items.size <= 100_000) { "Backup contains too many transactions" }
+        require(limits.size <= 1_000) { "Backup contains too many budgets" }
+        require(items.all {
+            it.amountPaise > 0 &&
+                it.title.isNotBlank() && it.title.length <= 200 &&
+                it.category.isNotBlank() && it.category.length <= 80 &&
+                it.type in setOf("Expense", "Income") &&
+                it.paymentMethod in setOf("UPI", "Cash") &&
+                it.dateMillis > 0
+        }) { "Backup contains an invalid transaction" }
+        require(items.map { it.id }.filter { it > 0 }.distinct().size == items.count { it.id > 0 }) {
+            "Backup contains duplicate transaction IDs"
+        }
+        require(limits.all { it.limitPaise > 0 && it.category.isNotBlank() && it.category.length <= 80 }) {
+            "Backup contains an invalid budget"
+        }
+        require(limits.map { it.category.lowercase() }.distinct().size == limits.size) {
+            "Backup contains duplicate category budgets"
+        }
         database.withTransaction {
             dao.clearTransactions()
             dao.clearBudgets()
