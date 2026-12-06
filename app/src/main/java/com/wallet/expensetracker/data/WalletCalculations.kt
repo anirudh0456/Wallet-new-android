@@ -65,6 +65,15 @@ fun monthRange(nowMillis: Long = System.currentTimeMillis(), monthOffset: Int = 
 fun isInMonth(timeMillis: Long, monthOffset: Int = 0, nowMillis: Long = System.currentTimeMillis()): Boolean =
     timeMillis in monthRange(nowMillis, monthOffset)
 
+fun monthKey(nowMillis: Long = System.currentTimeMillis(), monthOffset: Int = 0): String {
+    val calendar = Calendar.getInstance().apply {
+        timeInMillis = nowMillis
+        set(Calendar.DAY_OF_MONTH, 1)
+        add(Calendar.MONTH, monthOffset)
+    }
+    return SimpleDateFormat("yyyy-MM", Locale.US).format(calendar.time)
+}
+
 fun monthlyCashFlow(
     items: List<WalletTransaction>,
     nowMillis: Long = System.currentTimeMillis(),

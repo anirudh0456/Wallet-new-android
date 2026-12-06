@@ -421,6 +421,8 @@ private fun HomeScreen(
     val month = remember(transactions) { summarizeMoney(transactions.filter { it.dateMillis in monthRange() }) }
     val total = remember(transactions) { summarizeMoney(transactions) }
     val dateLabel = remember { SimpleDateFormat("EEEE, d MMMM", Locale.getDefault()).format(Date()) }
+    val currentMonthKey = remember { monthKey() }
+    val currentBudgets = remember(budgets, currentMonthKey) { budgets.filter { it.monthKey == currentMonthKey } }
     val spendingByCategory = remember(transactions) { categoryExpenseTotals(transactions, monthRange()) }
     LazyColumn(
         modifier = modifier.fillMaxWidth(),
@@ -455,10 +457,10 @@ private fun HomeScreen(
                 TextButton(onClick = onBudget) { Text("View all") }
             }
         }
-        if (budgets.isEmpty()) {
+        if (currentBudgets.isEmpty()) {
             item { EmptyPanel("No budgets yet", "Set a category limit to keep monthly spending in view.", "Create budget", onBudget) }
         } else {
-            items(budgets.take(2), key = { "home-budget-" + it.category }) { budget ->
+            items(currentBudgets.take(2), key = { "home-budget-" + it.monthKey + "-" + it.category }) { budget ->
                 val spent = spendingByCategory[budget.category] ?: 0L
                 BudgetProgressCard(budget, spent, compact = true, onEdit = onBudget, onDelete = onBudget)
             }
@@ -745,14 +747,16 @@ private fun BudgetScreen(
     modifier: Modifier,
     budgets: List<CategoryBudget>,
     transactions: List<WalletTransaction>,
-    onSave: (String, String) -> Unit,
-    onRemove: (String) -> Unit
+    onSave: (String, String, String) -> Unit,
+    onRemove: (String, String) -> Unit
 ) {
     var monthOffset by remember { mutableIntStateOf(0) }
-    val range = remember(transactions, monthOffset) { monthRange(monthOffset = monthOffset) }
+    val range = remember(monthOffset) { monthRange(monthOffset = monthOffset) }
+    val selectedMonthKey = remember(monthOffset) { monthKey(monthOffset = monthOffset) }
+    val monthBudgets = remember(budgets, selectedMonthKey) { budgets.filter { it.monthKey == selectedMonthKey } }
     val spending = remember(transactions, range) { categoryExpenseTotals(transactions, range) }
     val totalSpent = remember(transactions, range) { transactions.filter { it.type == "Expense" && it.dateMillis in range }.sumOf { it.amountPaise } }
-    val totalBudget = budgets.sumOf { it.limitPaise }
+    val totalBudget = monthBudgets.sumOf { it.limitPaise }
     var editing by remember { mutableStateOf<CategoryBudget?>(null) }
     var showEditor by remember { mutableStateOf(false) }
     var deleting by remember { mutableStateOf<String?>(null) }
@@ -774,7 +778,7 @@ private fun BudgetScreen(
                 Column(Modifier.fillMaxWidth().padding(18.dp)) {
                     Text("MONTHLY SPENDING", style = MaterialTheme.typography.labelLarge, color = MaterialTheme.colorScheme.onSurfaceVariant, letterSpacing = 1.sp)
                     Text(formatRupees(totalSpent), style = MaterialTheme.typography.displayMedium, modifier = Modifier.padding(top = 5.dp))
-                    Text(if (totalBudget > 0) "Across " + budgets.size + " category budgets" else "No monthly limits set yet", style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
+                    Text(if (totalBudget > 0) "Across " + monthBudgets.size + " category budgets" else "No monthly limits set yet", style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
                     if (totalBudget > 0) {
                         val ratio = (totalSpent.toDouble() / totalBudget.toDouble()).toFloat().coerceIn(0f, 1f)
                         LinearProgressIndicator(progress = { ratio }, modifier = Modifier.fillMaxWidth().padding(top = 14.dp).height(7.dp).clip(CircleShape))
@@ -795,10 +799,10 @@ private fun BudgetScreen(
                 }
             }
         }
-        if (budgets.isEmpty()) {
-            item { EmptyPanel("Start with one category", "Set a limit for food, travel, bills, or any category you use.", "Create a budget") { editing = null; showEditor = true } }
+        if (monthBudgets.isEmpty()) {
+            item { EmptyPanel("No limits for this month", "Create a category budget for " + monthTitle(monthOffset) + ". Limits from other months stay separate.", "Create a budget") { editing = null; showEditor = true } }
         } else {
-            items(budgets, key = { it.category }) { budget ->
+            items(monthBudgets, key = { it.monthKey + "-" + it.category }) { budget ->
                 BudgetProgressCard(
                     budget = budget,
                     spent = spending[budget.category] ?: 0L,
@@ -814,15 +818,15 @@ private fun BudgetScreen(
         BudgetEditorDialog(
             initial = editing,
             onDismiss = { showEditor = false },
-            onSave = { category, amount -> onSave(category, amount); showEditor = false }
+            onSave = { category, amount -> onSave(category, selectedMonthKey, amount); showEditor = false }
         )
     }
     deleting?.let { category ->
         AlertDialog(
             onDismissRequest = { deleting = null },
             title = { Text("Remove budget?") },
-            text = { Text("This removes the monthly limit for " + category + ". Your transactions remain unchanged.") },
-            confirmButton = { TextButton(onClick = { onRemove(category); deleting = null }) { Text("Remove", color = MaterialTheme.colorScheme.error) } },
+            text = { Text("This removes the " + monthTitle(monthOffset) + " limit for " + category + ". Your transactions remain unchanged.") },
+            confirmButton = { TextButton(onClick = { onRemove(category, selectedMonthKey); deleting = null }) { Text("Remove", color = MaterialTheme.colorScheme.error) } },
             dismissButton = { TextButton(onClick = { deleting = null }) { Text("Cancel") } }
         )
     }
@@ -885,9 +889,9 @@ private fun BudgetEditorDialog(initial: CategoryBudget?, onDismiss: () -> Unit, 
         title = { Text(if (initial == null) "Create category budget" else "Edit category budget") },
         text = {
             Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
-                OutlinedTextField(category, { category = it }, label = { Text("Category") }, singleLine = true)
+                OutlinedTextField(category, { category = it }, label = { Text("Category") }, singleLine = true, readOnly = initial != null)
                 Row(Modifier.fillMaxWidth().horizontalScroll(rememberScrollState()), horizontalArrangement = Arrangement.spacedBy(6.dp)) {
-                    walletCategories.forEach { option -> FilterChip(selected = category == option, onClick = { category = option }, label = { Text(option) }) }
+                    walletCategories.forEach { option -> FilterChip(selected = category == option, onClick = { category = option }, enabled = initial == null, label = { Text(option) }) }
                 }
                 OutlinedTextField(amount, { amount = it }, label = { Text("Monthly limit (₹)") }, keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Decimal), singleLine = true)
             }
@@ -1265,7 +1269,7 @@ private fun transactionsToCsv(items: List<WalletTransaction>): String {
 }
 
 private fun createBackup(items: List<WalletTransaction>, budgets: List<CategoryBudget>): String {
-    val root = JSONObject().put("format", "wallet-backup").put("version", 1)
+    val root = JSONObject().put("format", "wallet-backup").put("version", 2)
     val txArray = JSONArray()
     items.forEach { item ->
         txArray.put(JSONObject()
@@ -1280,7 +1284,9 @@ private fun createBackup(items: List<WalletTransaction>, budgets: List<CategoryB
             .put("updatedAtMillis", item.updatedAtMillis))
     }
     val budgetArray = JSONArray()
-    budgets.forEach { budget -> budgetArray.put(JSONObject().put("category", budget.category).put("limitPaise", budget.limitPaise)) }
+    budgets.forEach { budget ->
+        budgetArray.put(JSONObject().put("category", budget.category).put("monthKey", budget.monthKey).put("limitPaise", budget.limitPaise))
+    }
     root.put("transactions", txArray).put("budgets", budgetArray)
     return root.toString(2)
 }
@@ -1288,7 +1294,8 @@ private fun createBackup(items: List<WalletTransaction>, budgets: List<CategoryB
 private fun parseBackup(json: String): Pair<List<WalletTransaction>, List<CategoryBudget>> {
     val root = JSONObject(json)
     require(root.optString("format") == "wallet-backup") { "Not a Wallet backup" }
-    require(root.optInt("version") == 1) { "Unsupported backup version" }
+    val version = root.optInt("version")
+    require(version == 1 || version == 2) { "Unsupported backup version" }
     val txArray = root.getJSONArray("transactions")
     require(txArray.length() <= 100_000) { "Backup contains too many transactions" }
     val transactions = (0 until txArray.length()).map { index ->
@@ -1309,7 +1316,23 @@ private fun parseBackup(json: String): Pair<List<WalletTransaction>, List<Catego
     require(budgetArray.length() <= 1_000) { "Backup contains too many budgets" }
     val budgets = (0 until budgetArray.length()).map { index ->
         val item = budgetArray.getJSONObject(index)
-        CategoryBudget(item.getString("category"), item.getLong("limitPaise"))
+        CategoryBudget(
+            category = item.getString("category"),
+            monthKey = if (version >= 2) item.getString("monthKey") else monthKey(),
+            limitPaise = item.getLong("limitPaise")
+        )
+    }
+    require(transactions.all {
+        it.id >= 0 && it.amountPaise > 0 && it.title.isNotBlank() && it.title.length <= 200 &&
+            it.category.isNotBlank() && it.category.length <= 80 && it.type in setOf("Expense", "Income") &&
+            it.paymentMethod in setOf("UPI", "Cash") && it.dateMillis > 0 && it.note.length <= 500
+    }) { "Backup contains an invalid transaction" }
+    require(budgets.all {
+        it.category.isNotBlank() && it.category.length <= 80 && it.limitPaise > 0 &&
+            it.monthKey.matches(Regex("""\d{4}-(0[1-9]|1[0-2])"""))
+    }) { "Backup contains an invalid budget" }
+    require(budgets.map { it.category.lowercase() to it.monthKey }.distinct().size == budgets.size) {
+        "Backup contains duplicate category budgets for a month"
     }
     return transactions to budgets
 }

@@ -88,12 +88,14 @@ class WalletViewModel(app: Application) : AndroidViewModel(app) {
         }
     }
 
-    fun budget(category: String, rupees: String) {
+    fun budget(category: String, monthKey: String, rupees: String) {
         val paise = rupees.toPaiseOrNull() ?: return
-        if (category.isNotBlank() && paise > 0) viewModelScope.launch { repo.setBudget(category.trim(), paise) }
+        if (category.isNotBlank() && paise > 0 && monthKey.matches(Regex("""\d{4}-(0[1-9]|1[0-2])"""))) {
+            viewModelScope.launch { repo.setBudget(category.trim(), monthKey, paise) }
+        }
     }
 
-    fun removeBudget(category: String) = viewModelScope.launch { repo.deleteBudget(category) }
+    fun removeBudget(category: String, monthKey: String) = viewModelScope.launch { repo.deleteBudget(category, monthKey) }
 }
 
 fun String.toPaiseOrNull(): Long? = try {

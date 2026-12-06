@@ -71,7 +71,30 @@ class WalletCalculationsTest {
         val over = budgetProgress(12_000, 10_000)
         assertTrue(over.isOverLimit)
         assertEquals(0L, over.remainingPaise)
-        assertEquals(1f, over.fraction)
+        assertEquals(1f, over.fraction, 0.0001f)
+    }
+
+    @Test fun monthKeysSeparateHistoricalBudgetsAcrossYearBoundary() {
+        val december = date(2026, Calendar.DECEMBER, 31)
+        assertEquals("2026-12", monthKey(december))
+        assertEquals("2027-01", monthKey(december, 1))
+        assertEquals("2026-11", monthKey(december, -1))
+        val history = listOf(
+            CategoryBudget("Food", monthKey(december), 10_000),
+            CategoryBudget("Food", monthKey(december, -1), 8_000)
+        )
+        assertEquals(2, history.distinctBy { it.category to it.monthKey }.size)
+    }
+
+    @Test fun monthRangeCoversTheEntireCalendarMonth() {
+        val december = date(2026, Calendar.DECEMBER, 15)
+        val range = monthRange(december)
+        val first = Calendar.getInstance().apply { timeInMillis = range.first }
+        val last = Calendar.getInstance().apply { timeInMillis = range.last }
+        assertEquals(1, first.get(Calendar.DAY_OF_MONTH))
+        assertEquals(31, last.get(Calendar.DAY_OF_MONTH))
+        assertEquals(23, last.get(Calendar.HOUR_OF_DAY))
+        assertEquals(59, last.get(Calendar.MINUTE))
     }
 
     @Test fun monthlyCashFlowContainsActualValuesInChronologicalOrder() {

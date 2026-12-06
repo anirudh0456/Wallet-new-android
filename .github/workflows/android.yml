@@ -13,7 +13,7 @@ permissions:
 jobs:
   build:
     runs-on: ubuntu-latest
-    timeout-minutes: 35
+    timeout-minutes: 50
     steps:
       - name: Checkout
         uses: actions/checkout@v4
@@ -57,6 +57,14 @@ jobs:
           if totals['failures'] or totals['errors']:
               raise SystemExit(1)
           PY
+      - name: Run Compose UI tests on Android emulator
+        uses: reactivecircus/android-emulator-runner@v2
+        with:
+          api-level: 35
+          target: google_apis
+          arch: x86_64
+          profile: pixel_2
+          script: gradle connectedDebugAndroidTest --no-daemon --console=plain
       - name: Build debug APK
         run: gradle assembleDebug --no-daemon --console=plain
       - name: Verify debug APK
