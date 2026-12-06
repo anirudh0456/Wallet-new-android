@@ -7,6 +7,11 @@ on:
     branches: [ "main" ]
   workflow_dispatch:
 
+# Prevent a burst of commits from launching several slow software emulators at once.
+concurrency:
+  group: wallet-android-ci-${{ github.ref }}
+  cancel-in-progress: true
+
 permissions:
   contents: read
 
@@ -14,8 +19,7 @@ jobs:
   build:
     runs-on: ubuntu-latest
     env:
-      # GitHub-hosted Linux runners do not expose KVM. Newer emulator builds
-      # require explicit opt-in to the slow TCG software CPU fallback.
+      # GitHub-hosted Linux runners may not expose KVM. Enable the emulator's TCG fallback.
       ANDROID_I_WANT_MY_TCG: "yes"
     timeout-minutes: 50
     steps:
@@ -42,12 +46,13 @@ jobs:
         if: always()
         run: |
           python3 - <<'PY'
-          import glob, xml.etree.ElementTree as ET
+          import glob, xml.etree.ElementTree as ET, os
           files = glob.glob('app/build/test-results/testDebugUnitTest/*.xml')
           if not files:
-              print('No JUnit XML reports were generated; the test task did not complete successfully.')
-              with open(__import__('os').environ['GITHUB_STEP_SUMMARY'], 'a') as summary:
-                  summary.write('## Unit test results' + chr(10) + chr(10) + 'No test report generated; inspect the failed test task.' + chr(10))
+              line = 'No JUnit XML reports were generated; inspect the failed test task.'
+              with open(os.environ['GITHUB_STEP_SUMMARY'], 'a') as summary:
+                  summary.write('## Unit test results\n\n' + line + '\n')
+              print(line)
               raise SystemExit(0)
           totals = {'tests': 0, 'failures': 0, 'errors': 0, 'skipped': 0}
           for path in files:
@@ -56,26 +61,57 @@ jobs:
                   totals[key] += int(root.attrib.get(key, 0))
           line = f"Unit tests: {totals['tests']} total, {totals['failures']} failures, {totals['errors']} errors, {totals['skipped']} skipped"
           print(line)
-          with open(__import__('os').environ['GITHUB_STEP_SUMMARY'], 'a') as summary:
-              summary.write('## Unit test results' + chr(10) + chr(10) + line + chr(10))
+          with open(os.environ['GITHUB_STEP_SUMMARY'], 'a') as summary:
+              summary.write('## Unit test results\n\n' + line + '\n')
           if totals['failures'] or totals['errors']:
               raise SystemExit(1)
           PY
-      - name: Run Compose UI tests on Android emulator
+      - name: Run Compose and database instrumentation tests on Android API 35
         uses: reactivecircus/android-emulator-runner@v2
         with:
           api-level: 35
           target: google_apis
           arch: x86_64
           profile: pixel_2
-          script: gradle connectedDebugAndroidTest --no-daemon --console=plain
+          emulator-options: -no-window -gpu swiftshader_indirect -no-snapshot -noaudio -no-boot-anim
+          emulator-boot-timeout: 600
+          disable-animations: true
+          script: |
+            adb wait-for-device
+            for attempt in $(seq 1 180); do
+              booted="$(adb shell getprop sys.boot_completed 2>/dev/null | tr -d '\r')"
+              [ "$booted" = "1" ] && break
+              sleep 2
+            done
+            if [ "$booted" != "1" ]; then
+              echo "Android emulator did not report sys.boot_completed=1"
+              adb devices -l || true
+              adb shell getprop || true
+              adb logcat -d -t 500 || true
+              exit 1
+            fi
+            adb shell settings put global window_animation_scale 0
+            adb shell settings put global transition_animation_scale 0
+            adb shell settings put global animator_duration_scale 0
+            gradle connectedDebugAndroidTest --no-daemon --console=plain
+      - name: Capture emulator diagnostics on failure
+        if: failure()
+        run: |
+          adb devices -l || true
+          adb shell getprop sys.boot_completed || true
+          adb shell getprop ro.build.version.sdk || true
+          adb logcat -d -t 1000 || true
       - name: Build debug APK
         run: gradle assembleDebug --no-daemon --console=plain
       - name: Verify debug APK
         run: |
-          test -s app/build/outputs/apk/debug/app-debug.apk
-          "$ANDROID_HOME/build-tools/35.0.0/aapt" dump badging app/build/outputs/apk/debug/app-debug.apk | grep "package: name='com.wallet.expensetracker'"
-          "$ANDROID_HOME/build-tools/35.0.0/apksigner" verify app/build/outputs/apk/debug/app-debug.apk
+          APK=app/build/outputs/apk/debug/app-debug.apk
+          test -s "$APK"
+          BADGING="$("$ANDROID_HOME/build-tools/35.0.0/aapt" dump badging "$APK")"
+          echo "$BADGING"
+          echo "$BADGING" | grep "package: name='com.wallet.expensetracker' versionCode='2' versionName='1.1.0'"
+          "$ANDROID_HOME/build-tools/35.0.0/apksigner" verify --verbose "$APK"
+          sha256sum "$APK"
       - name: Upload debug APK
         uses: actions/upload-artifact@v4
         with:
