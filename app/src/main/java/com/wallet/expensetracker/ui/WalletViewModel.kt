@@ -9,15 +9,40 @@ import kotlinx.coroutines.flow.stateIn
 import kotlinx.coroutines.launch
 
 class WalletViewModel(app: Application) : AndroidViewModel(app) {
-    private val repo = WalletRepository(WalletDatabase.get(app).walletDao())
+    private val database = WalletDatabase.get(app)
+    private val repo = WalletRepository(database)
     val transactions = repo.transactions.stateIn(viewModelScope, SharingStarted.WhileSubscribed(5000), emptyList())
     val budgets = repo.budgets.stateIn(viewModelScope, SharingStarted.WhileSubscribed(5000), emptyList())
+
     fun add(title: String, rupees: String, category: String, type: String, method: String, note: String = "") {
         val paise = rupees.toPaiseOrNull() ?: return
-        if (title.isBlank() || paise <= 0) return
-        viewModelScope.launch { repo.add(WalletTransaction(title=title.trim(), amountPaise=paise, category=category, type=type, paymentMethod=method, note=note)) }
+        if (title.isBlank() || paise <= 0 || category.isBlank()) return
+        viewModelScope.launch {
+            repo.add(WalletTransaction(title=title.trim(), amountPaise=paise, category=category.trim(), type=type, paymentMethod=method, note=note.trim()))
+        }
     }
+
+    fun update(item: WalletTransaction, title: String, rupees: String, category: String, type: String, method: String, note: String = "") {
+        val paise = rupees.toPaiseOrNull() ?: return
+        if (title.isBlank() || paise <= 0 || category.isBlank()) return
+        viewModelScope.launch {
+            repo.update(item.copy(title=title.trim(), amountPaise=paise, category=category.trim(), type=type, paymentMethod=method, note=note.trim()))
+        }
+    }
+
     fun delete(item: WalletTransaction) = viewModelScope.launch { repo.delete(item) }
+
+    fun restore(items: List<WalletTransaction>, limits: List<CategoryBudget>, onFinished: (Boolean, String?) -> Unit = { _, _ -> }) {
+        viewModelScope.launch {
+            try {
+                repo.restore(items, limits)
+                onFinished(true, null)
+            } catch (error: Exception) {
+                onFinished(false, error.message ?: "Could not restore backup")
+            }
+        }
+    }
+
     fun budget(category: String, rupees: String) {
         val paise = rupees.toPaiseOrNull() ?: return
         if (category.isNotBlank() && paise > 0) viewModelScope.launch { repo.setBudget(category.trim(), paise) }
