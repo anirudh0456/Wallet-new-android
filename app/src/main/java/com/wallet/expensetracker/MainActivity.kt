@@ -233,7 +233,7 @@ fun WalletApp(vm: WalletViewModel = viewModel()) {
                             onRemove = vm::removeBudget
                         )
                     }
-                    else -> InsightsScreen(transactions, totalIncome, totalExpense)
+                    else -> InsightsScreen(transactions)
                 }
             }
             if (showAdd) {
@@ -296,6 +296,7 @@ private fun TransactionList(
     } else {
         LazyColumn(modifier, verticalArrangement = Arrangement.spacedBy(8.dp)) {
             items(rows, key = { it.id }) { item ->
+                var confirmDelete by remember(item.id) { mutableStateOf(false) }
                 Card(shape = RoundedCornerShape(19.dp), modifier = Modifier.fillMaxWidth().clickable { onEdit(item) }) {
                     Row(Modifier.padding(horizontal = 12.dp, vertical = 10.dp), verticalAlignment = Alignment.CenterVertically) {
                         Box(Modifier.size(40.dp).clip(CircleShape).background(MaterialTheme.colorScheme.primary.copy(alpha = .12f)), contentAlignment = Alignment.Center) {
@@ -309,10 +310,21 @@ private fun TransactionList(
                             Text((if (item.type == "Income") "+" else "−") + formatRupees(item.amountPaise), fontWeight = FontWeight.Bold)
                             Row {
                                 IconButton(onClick = { onEdit(item) }, modifier = Modifier.size(30.dp)) { Icon(Icons.Rounded.Edit, "Edit", modifier = Modifier.size(16.dp)) }
-                                IconButton(onClick = { onDelete(item) }, modifier = Modifier.size(30.dp)) { Icon(Icons.Rounded.DeleteOutline, "Delete", modifier = Modifier.size(16.dp)) }
+                                IconButton(onClick = { confirmDelete = true }, modifier = Modifier.size(30.dp)) { Icon(Icons.Rounded.DeleteOutline, "Delete", modifier = Modifier.size(16.dp)) }
                             }
                         }
                     }
+                }
+                if (confirmDelete) {
+                    AlertDialog(
+                        onDismissRequest = { confirmDelete = false },
+                        title = { Text("Delete transaction?") },
+                        text = { Text("This will permanently remove ${item.title} from this device.") },
+                        confirmButton = {
+                            TextButton(onClick = { onDelete(item); confirmDelete = false }) { Text("Delete", color = MaterialTheme.colorScheme.error) }
+                        },
+                        dismissButton = { TextButton(onClick = { confirmDelete = false }) { Text("Cancel") } }
+                    )
                 }
             }
         }
@@ -403,43 +415,67 @@ private fun BudgetScreen(
 }
 
 @Composable
-private fun InsightsScreen(transactions: List<WalletTransaction>, totalIncome: Long, totalExpense: Long) {
-    val months = remember(transactions) { (5 downTo 0).map { monthOffset ->
-        val cal = Calendar.getInstance().apply { add(Calendar.MONTH, -monthOffset); set(Calendar.DAY_OF_MONTH, 1); set(Calendar.HOUR_OF_DAY, 0); set(Calendar.MINUTE, 0); set(Calendar.SECOND, 0); set(Calendar.MILLISECOND, 0) }
-        val start = cal.timeInMillis
-        cal.add(Calendar.MONTH, 1)
-        val end = cal.timeInMillis - 1
-        val value = transactions.filter { it.type == "Expense" && it.dateMillis in start..end }.sumOf { it.amountPaise }
-        SimpleDateFormat("MMM", Locale.getDefault()).format(Date(start)) to value
-    } }
-    val categoryTotals = transactions.filter { it.type == "Expense" && inMonth(it.dateMillis, 0) }.groupBy { it.category }.mapValues { it.value.sumOf { t -> t.amountPaise } }.toList().sortedByDescending { it.second }
+private fun InsightsScreen(transactions: List<WalletTransaction>) {
+    val monthIncome = transactions.filter { it.type == "Income" && inMonth(it.dateMillis, 0) }.sumOf { it.amountPaise }
+    val monthExpense = transactions.filter { it.type == "Expense" && inMonth(it.dateMillis, 0) }.sumOf { it.amountPaise }
+    val months = remember(transactions) {
+        (5 downTo 0).map { monthOffset ->
+            val cal = Calendar.getInstance().apply {
+                add(Calendar.MONTH, -monthOffset)
+                set(Calendar.DAY_OF_MONTH, 1); set(Calendar.HOUR_OF_DAY, 0)
+                set(Calendar.MINUTE, 0); set(Calendar.SECOND, 0); set(Calendar.MILLISECOND, 0)
+            }
+            val start = cal.timeInMillis
+            cal.add(Calendar.MONTH, 1)
+            val end = cal.timeInMillis - 1
+            val rows = transactions.filter { it.dateMillis in start..end }
+            val income = rows.filter { it.type == "Income" }.sumOf { it.amountPaise }
+            val expense = rows.filter { it.type == "Expense" }.sumOf { it.amountPaise }
+            Triple(SimpleDateFormat("MMM", Locale.getDefault()).format(Date(start)), income, expense)
+        }
+    }
+    val categoryTotals = transactions.filter { it.type == "Expense" && inMonth(it.dateMillis, 0) }
+        .groupBy { it.category }.mapValues { it.value.sumOf { t -> t.amountPaise } }
+        .toList().sortedByDescending { it.second }
     Column(Modifier.fillMaxSize().verticalScroll(rememberScrollState()), verticalArrangement = Arrangement.spacedBy(12.dp)) {
         Row(horizontalArrangement = Arrangement.spacedBy(10.dp)) {
-            MetricCard("Income", totalIncome, Modifier.weight(1f), WalletMint)
-            MetricCard("Expenses", totalExpense, Modifier.weight(1f), WalletCoral)
+            MetricCard("Month income", monthIncome, Modifier.weight(1f), WalletMint)
+            MetricCard("Month expenses", monthExpense, Modifier.weight(1f), WalletCoral)
         }
         Card(shape = RoundedCornerShape(24.dp), modifier = Modifier.fillMaxWidth()) {
             Column(Modifier.padding(17.dp)) {
-                Text("Monthly spending", style = MaterialTheme.typography.titleLarge, fontWeight = FontWeight.Bold)
-                Text("Last 6 months", color = MaterialTheme.colorScheme.onSurfaceVariant, style = MaterialTheme.typography.bodySmall)
+                Text("Monthly cash flow", style = MaterialTheme.typography.titleLarge, fontWeight = FontWeight.Bold)
+                Text("Income and expenses · last 6 months", color = MaterialTheme.colorScheme.onSurfaceVariant, style = MaterialTheme.typography.bodySmall)
                 Canvas(Modifier.fillMaxWidth().height(150.dp).padding(top = 12.dp)) {
-                    val maxValue = (months.maxOfOrNull { it.second } ?: 0L).coerceAtLeast(1L).toFloat()
+                    val maxValue = (months.maxOfOrNull { maxOf(it.second, it.third) } ?: 0L).coerceAtLeast(1L).toFloat()
                     val slot = size.width / months.size
-                    val barWidth = slot * .48f
-                    months.forEachIndexed { index, pair ->
-                        val h = (pair.second / maxValue) * (size.height - 8f)
+                    val barWidth = slot * .22f
+                    months.forEachIndexed { index, month ->
+                        val incomeHeight = (month.second / maxValue) * (size.height - 8f)
+                        val expenseHeight = (month.third / maxValue) * (size.height - 8f)
+                        val groupStart = index * slot + slot / 2f
                         drawRoundRect(
-                            color = WalletBlue.copy(alpha = .85f),
-                            topLeft = Offset(index * slot + (slot - barWidth) / 2, size.height - h),
-                            size = Size(barWidth, h.coerceAtLeast(3f)),
-                            cornerRadius = CornerRadius(10f, 10f)
+                            color = WalletMint,
+                            topLeft = Offset(groupStart - barWidth - 2f, size.height - incomeHeight),
+                            size = Size(barWidth, incomeHeight.coerceAtLeast(3f)),
+                            cornerRadius = CornerRadius(8f, 8f)
+                        )
+                        drawRoundRect(
+                            color = WalletBlue,
+                            topLeft = Offset(groupStart + 2f, size.height - expenseHeight),
+                            size = Size(barWidth, expenseHeight.coerceAtLeast(3f)),
+                            cornerRadius = CornerRadius(8f, 8f)
                         )
                     }
                 }
                 Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween) {
                     months.forEach { Text(it.first, style = MaterialTheme.typography.labelSmall, color = MaterialTheme.colorScheme.onSurfaceVariant) }
                 }
-                Text("Net balance: ${formatRupees(totalIncome - totalExpense)}", fontWeight = FontWeight.SemiBold, modifier = Modifier.padding(top = 12.dp))
+                Row(horizontalArrangement = Arrangement.spacedBy(16.dp), modifier = Modifier.padding(top = 10.dp)) {
+                    Row(verticalAlignment = Alignment.CenterVertically) { Box(Modifier.size(8.dp).clip(CircleShape).background(WalletMint)); Text(" Income", style = MaterialTheme.typography.labelSmall) }
+                    Row(verticalAlignment = Alignment.CenterVertically) { Box(Modifier.size(8.dp).clip(CircleShape).background(WalletBlue)); Text(" Expenses", style = MaterialTheme.typography.labelSmall) }
+                }
+                Text("Monthly net: ${formatRupees(monthIncome - monthExpense)}", fontWeight = FontWeight.SemiBold, modifier = Modifier.padding(top = 12.dp))
             }
         }
         Card(shape = RoundedCornerShape(24.dp), modifier = Modifier.fillMaxWidth()) {
