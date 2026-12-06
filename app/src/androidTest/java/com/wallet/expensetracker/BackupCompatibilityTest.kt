@@ -118,30 +118,64 @@ class BackupCompatibilityTest {
     }
 
     @Test
-    fun rejectsInvalidPaymentMethodsAndDuplicateIdsWithoutReplacingSavedRecords() = runBlocking {
+    fun invalidAndFailedRestoresPreserveExistingTransactionsAndBudgets() = runBlocking {
         val context = InstrumentationRegistry.getInstrumentation().targetContext
-        val database = Room.inMemoryDatabaseBuilder(context, WalletDatabase::class.java).build()
+        val database = Room.inMemoryDatabaseBuilder(context, WalletDatabase::class.java)
+            .allowMainThreadQueries()
+            .build()
         try {
             val dao = database.walletDao()
             val repository = WalletRepository(database)
             dao.insert(WalletTransaction(title = "Existing record", amountPaise = 76543,
                 category = "Food", type = "Expense", paymentMethod = "Cash",
                 dateMillis = 1735689600000, note = "must remain"))
+            dao.setBudget(CategoryBudget("Food", monthKey(), 50000))
 
             val invalidPayment = WalletTransaction(id = 22, title = "Bad card entry", amountPaise = 100,
                 category = "Food", type = "Expense", paymentMethod = "Card", dateMillis = 1735689600000)
-            assertTrue(runCatching { runBlocking { repository.restore(listOf(invalidPayment), emptyList()) } }.isFailure)
-            val savedAfterInvalidPayment = dao.observeTransactions().first()
-            assertEquals(1, savedAfterInvalidPayment.size)
-            assertEquals("Existing record", savedAfterInvalidPayment.single().title)
-            assertEquals(76543L, savedAfterInvalidPayment.single().amountPaise)
+            var rejected = false
+            try {
+                repository.restore(listOf(invalidPayment), emptyList())
+            } catch (_: IllegalArgumentException) {
+                rejected = true
+            }
+            assertTrue("Unsupported payment method must be rejected", rejected)
+            assertEquals("Existing record", dao.observeTransactions().first().single().title)
+            assertEquals(76543L, dao.observeTransactions().first().single().amountPaise)
 
             val duplicateOne = invalidPayment.copy(id = 99, paymentMethod = "UPI", title = "Duplicate one")
             val duplicateTwo = duplicateOne.copy(title = "Duplicate two")
-            assertTrue(runCatching { runBlocking { repository.restore(listOf(duplicateOne, duplicateTwo), emptyList()) } }.isFailure)
-            val savedAfterDuplicateIds = dao.observeTransactions().first()
-            assertEquals(1, savedAfterDuplicateIds.size)
-            assertEquals("Existing record", savedAfterDuplicateIds.single().title)
+            rejected = false
+            try {
+                repository.restore(listOf(duplicateOne, duplicateTwo), emptyList())
+            } catch (_: IllegalArgumentException) {
+                rejected = true
+            }
+            assertTrue("Duplicate transaction IDs must be rejected", rejected)
+            assertEquals("Existing record", dao.observeTransactions().first().single().title)
+
+            // Force an insert failure after the repository has begun its replacement transaction.
+            database.openHelper.writableDatabase.execSQL(
+                "CREATE TRIGGER fail_wallet_restore BEFORE INSERT ON transactions BEGIN SELECT RAISE(ABORT, 'forced restore failure'); END"
+            )
+            rejected = false
+            try {
+                repository.restore(
+                    listOf(WalletTransaction(title = "Replacement", amountPaise = 100,
+                        category = "Food", type = "Expense", paymentMethod = "UPI",
+                        dateMillis = 1735689600000)),
+                    emptyList()
+                )
+            } catch (_: Exception) {
+                rejected = true
+            }
+            assertTrue("Database insert failure must abort restore", rejected)
+            val retainedTransactions = dao.observeTransactions().first()
+            assertEquals(1, retainedTransactions.size)
+            assertEquals("Existing record", retainedTransactions.single().title)
+            assertEquals(76543L, retainedTransactions.single().amountPaise)
+            val retainedBudget = dao.observeBudgets().first().single()
+            assertEquals(50000L, retainedBudget.limitPaise)
         } finally {
             database.close()
         }
