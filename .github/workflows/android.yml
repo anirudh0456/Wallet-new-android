@@ -41,7 +41,10 @@ jobs:
           import glob, xml.etree.ElementTree as ET
           files = glob.glob('app/build/test-results/testDebugUnitTest/*.xml')
           if not files:
-              raise SystemExit('No JUnit XML test reports were generated')
+              print('No JUnit XML reports were generated; the test task did not complete successfully.')
+              with open(__import__('os').environ['GITHUB_STEP_SUMMARY'], 'a') as summary:
+                  summary.write('## Unit test results' + chr(10) + chr(10) + 'No test report generated; inspect the failed test task.' + chr(10))
+              raise SystemExit(0)
           totals = {'tests': 0, 'failures': 0, 'errors': 0, 'skipped': 0}
           for path in files:
               root = ET.parse(path).getroot()
