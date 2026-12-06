@@ -7,7 +7,6 @@ import androidx.compose.ui.test.onNodeWithContentDescription
 import androidx.compose.ui.test.onNodeWithText
 import androidx.compose.ui.test.performClick
 import androidx.compose.ui.test.performTextInput
-import androidx.compose.ui.test.performScrollTo
 import androidx.test.ext.junit.runners.AndroidJUnit4
 import org.junit.Rule
 import org.junit.Test
@@ -33,7 +32,7 @@ class WalletLaunchUiTest {
         composeRule.onAllNodes(hasSetTextAction())[1].performTextInput("Lunch")
         composeRule.onNodeWithText("Save transaction").performClick()
         println("UI CHECK: saved transaction")
-        composeRule.onNodeWithText("Lunch").performScrollTo().assertIsDisplayed()
+        composeRule.onNodeWithText("₹125.50").assertIsDisplayed()
 
         composeRule.onNodeWithText("Activity").performClick()
         println("UI CHECK: activity search")
