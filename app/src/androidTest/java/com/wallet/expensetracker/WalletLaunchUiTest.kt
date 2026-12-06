@@ -1,6 +1,8 @@
 package com.wallet.expensetracker
 
 import androidx.compose.ui.test.assertIsDisplayed
+import androidx.compose.ui.test.hasSetTextAction
+import androidx.compose.ui.test.onAllNodes
 import androidx.compose.ui.test.junit4.createAndroidComposeRule
 import androidx.compose.ui.test.onNodeWithContentDescription
 import androidx.compose.ui.test.onNodeWithText
@@ -24,8 +26,8 @@ class WalletLaunchUiTest {
 
         composeRule.onNodeWithContentDescription("Add transaction").performClick()
         composeRule.onNodeWithText("New transaction").assertIsDisplayed()
-        composeRule.onNodeWithText("0.00").performTextInput("125.50")
-        composeRule.onNodeWithText("e.g. Lunch").performTextInput("Lunch")
+        composeRule.onAllNodes(hasSetTextAction())[0].performTextInput("125.50")
+        composeRule.onAllNodes(hasSetTextAction())[1].performTextInput("Lunch")
         composeRule.onNodeWithText("Save transaction").performClick()
         composeRule.onNodeWithText("Lunch").assertIsDisplayed()
 
