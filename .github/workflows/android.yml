@@ -102,11 +102,12 @@ jobs:
             gradle connectedDebugAndroidTest --no-daemon --console=plain
       - name: Capture emulator diagnostics on failure
         if: failure()
+        timeout-minutes: 2
         run: |
-          adb devices -l || true
-          adb shell getprop sys.boot_completed || true
-          adb shell getprop ro.build.version.sdk || true
-          adb logcat -d -t 1000 || true
+          timeout 5s adb devices -l || true
+          timeout 5s adb shell getprop sys.boot_completed || true
+          timeout 5s adb shell getprop ro.build.version.sdk || true
+          timeout 15s adb logcat -d -t 1000 || true
       - name: Build debug APK
         run: gradle assembleDebug --no-daemon --console=plain
       - name: Verify debug APK
