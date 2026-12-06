@@ -2,6 +2,8 @@ package com.wallet.expensetracker.data
 
 import android.content.Context
 import androidx.room.*
+import androidx.room.migration.Migration
+import androidx.sqlite.db.SupportSQLiteDatabase
 import kotlinx.coroutines.flow.Flow
 
 @Entity(tableName = "transactions", indices = [Index("dateMillis"), Index("category")])
@@ -13,7 +15,8 @@ data class WalletTransaction(
     val type: String,
     val paymentMethod: String,
     val dateMillis: Long = System.currentTimeMillis(),
-    val note: String = ""
+    val note: String = "",
+    @ColumnInfo(defaultValue = "0") val updatedAtMillis: Long = System.currentTimeMillis()
 )
 
 @Entity(tableName = "category_budgets", primaryKeys = ["category"])
@@ -39,13 +42,19 @@ interface WalletDao {
     @Insert(onConflict = OnConflictStrategy.REPLACE) suspend fun insertBudgets(items: List<CategoryBudget>)
 }
 
-@Database(entities = [WalletTransaction::class, CategoryBudget::class], version = 1, exportSchema = true)
+@Database(entities = [WalletTransaction::class, CategoryBudget::class], version = 2, exportSchema = true)
 abstract class WalletDatabase : RoomDatabase() {
     abstract fun walletDao(): WalletDao
     companion object {
+        private val MIGRATION_1_2 = object : Migration(1, 2) {
+            override fun migrate(database: SupportSQLiteDatabase) {
+                database.execSQL("ALTER TABLE transactions ADD COLUMN updatedAtMillis INTEGER NOT NULL DEFAULT 0")
+            }
+        }
         @Volatile private var INSTANCE: WalletDatabase? = null
         fun get(context: Context): WalletDatabase = INSTANCE ?: synchronized(this) {
             INSTANCE ?: Room.databaseBuilder(context.applicationContext, WalletDatabase::class.java, "wallet-local.db")
+                .addMigrations(MIGRATION_1_2)
                 .build().also { INSTANCE = it }
         }
     }
