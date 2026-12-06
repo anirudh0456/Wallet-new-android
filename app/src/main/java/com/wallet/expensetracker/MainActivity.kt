@@ -531,7 +531,7 @@ private fun createBackup(items: List<WalletTransaction>, budgets: List<CategoryB
     items.forEach { item ->
         txArray.put(JSONObject().put("id", item.id).put("title", item.title).put("amountPaise", item.amountPaise)
             .put("category", item.category).put("type", item.type).put("paymentMethod", item.paymentMethod)
-            .put("dateMillis", item.dateMillis).put("note", item.note))
+            .put("dateMillis", item.dateMillis).put("note", item.note).put("updatedAtMillis", item.updatedAtMillis))
     }
     val budgetArray = JSONArray()
     budgets.forEach { budget -> budgetArray.put(JSONObject().put("category", budget.category).put("limitPaise", budget.limitPaise)) }
@@ -554,7 +554,8 @@ private fun parseBackup(json: String): Pair<List<WalletTransaction>, List<Catego
             type = item.getString("type"),
             paymentMethod = item.getString("paymentMethod"),
             dateMillis = item.optLong("dateMillis", System.currentTimeMillis()),
-            note = item.optString("note", "")
+            note = item.optString("note", ""),
+            updatedAtMillis = item.optLong("updatedAtMillis", 0)
         )
     }
     val budgetArray = root.optJSONArray("budgets") ?: JSONArray()
