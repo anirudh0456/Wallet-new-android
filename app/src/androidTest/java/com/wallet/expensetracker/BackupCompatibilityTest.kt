@@ -74,4 +74,94 @@ class BackupCompatibilityTest {
         assertTrue(csv.contains("123.45"))
         assertTrue(csv.contains("\"with \"\"friend\"\"\""))
     }
+
+    @Test
+    fun restoresV1AndV2BackupsToRoomWithMonthSpecificBudgets() = runBlocking {
+        val context = InstrumentationRegistry.getInstrumentation().targetContext
+        val database = Room.inMemoryDatabaseBuilder(context, WalletDatabase::class.java).build()
+        try {
+            val repository = WalletRepository(database)
+            val v1 = """
+                {"format":"wallet-backup","version":1,
+                 "transactions":[{"id":7,"title":"Tea","amountPaise":1250,"category":"Food",
+                 "type":"Expense","paymentMethod":"Cash","dateMillis":1735689600000,"note":"legacy"}],
+                 "budgets":[{"category":"Food","limitPaise":50000}]}
+            """.trimIndent()
+            val (v1Transactions, v1Budgets) = parseBackup(v1)
+            repository.restore(v1Transactions, v1Budgets)
+            val restoredV1 = database.walletDao().observeTransactions().first()
+            assertEquals(1, restoredV1.size)
+            assertEquals("Tea", restoredV1.single().title)
+            assertEquals(1250L, restoredV1.single().amountPaise)
+            val restoredLegacyBudget = database.walletDao().observeBudgets().first().single()
+            assertEquals(monthKey(), restoredLegacyBudget.monthKey)
+            assertEquals(50000L, restoredLegacyBudget.limitPaise)
+
+            val v2Transactions = listOf(
+                WalletTransaction(id = 22, title = "Groceries", amountPaise = 234567,
+                    category = "Food", type = "Expense", paymentMethod = "UPI",
+                    dateMillis = 1735689600000, note = "market")
+            )
+            val v2Budgets = listOf(
+                CategoryBudget("Food", "2026-11", 800000),
+                CategoryBudget("Food", "2026-12", 900000)
+            )
+            val v2 = createBackup(v2Transactions, v2Budgets)
+            val (parsedTransactions, parsedBudgets) = parseBackup(v2)
+            repository.restore(parsedTransactions, parsedBudgets)
+            assertEquals(v2Transactions, database.walletDao().observeTransactions().first())
+            assertEquals(v2Budgets.toSet(), database.walletDao().observeBudgets().first().toSet())
+        } finally {
+            database.close()
+        }
+    }
+
+    @Test
+    fun rejectsInvalidPaymentMethodsAndDuplicateIdsWithoutReplacingSavedRecords() = runBlocking {
+        val context = InstrumentationRegistry.getInstrumentation().targetContext
+        val database = Room.inMemoryDatabaseBuilder(context, WalletDatabase::class.java).build()
+        try {
+            val dao = database.walletDao()
+            val repository = WalletRepository(database)
+            dao.insert(WalletTransaction(title = "Existing record", amountPaise = 76543,
+                category = "Food", type = "Expense", paymentMethod = "Cash",
+                dateMillis = 1735689600000, note = "must remain"))
+
+            val invalidPayment = WalletTransaction(id = 22, title = "Bad card entry", amountPaise = 100,
+                category = "Food", type = "Expense", paymentMethod = "Card", dateMillis = 1735689600000)
+            assertTrue(runCatching { runBlocking { repository.restore(listOf(invalidPayment), emptyList()) } }.isFailure)
+            val savedAfterInvalidPayment = dao.observeTransactions().first()
+            assertEquals(1, savedAfterInvalidPayment.size)
+            assertEquals("Existing record", savedAfterInvalidPayment.single().title)
+            assertEquals(76543L, savedAfterInvalidPayment.single().amountPaise)
+
+            val duplicateOne = invalidPayment.copy(id = 99, paymentMethod = "UPI", title = "Duplicate one")
+            val duplicateTwo = duplicateOne.copy(title = "Duplicate two")
+            assertTrue(runCatching { runBlocking { repository.restore(listOf(duplicateOne, duplicateTwo), emptyList()) } }.isFailure)
+            val savedAfterDuplicateIds = dao.observeTransactions().first()
+            assertEquals(1, savedAfterDuplicateIds.size)
+            assertEquals("Existing record", savedAfterDuplicateIds.single().title)
+        } finally {
+            database.close()
+        }
+    }
+
+    @Test
+    fun parserRejectsInvalidAmountsAndUnsupportedPaymentMethods() {
+        val invalidAmount = """
+            {"format":"wallet-backup","version":1,
+             "transactions":[{"id":1,"title":"Bad","amountPaise":0,"category":"Food",
+             "type":"Expense","paymentMethod":"Cash","dateMillis":1735689600000}],
+             "budgets":[]}
+        """.trimIndent()
+        val invalidMethod = """
+            {"format":"wallet-backup","version":1,
+             "transactions":[{"id":1,"title":"Bad","amountPaise":100,"category":"Food",
+             "type":"Expense","paymentMethod":"Card","dateMillis":1735689600000}],
+             "budgets":[]}
+        """.trimIndent()
+        assertTrue(runCatching { parseBackup(invalidAmount) }.isFailure)
+        assertTrue(runCatching { parseBackup(invalidMethod) }.isFailure)
+    }
+
 }
